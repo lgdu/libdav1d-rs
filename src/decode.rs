@@ -1041,6 +1041,87 @@ fn obmc_lowest_px(
     }
 }
 
+struct InterContext {
+    seg_pred: u8,
+    skip_mode: u8,
+    skip: u8,
+    comp_type: Option<CompInterType>,
+    filter: [Rav1dFilterMode; 2],
+    mode: u8,
+    refs: [i8; 2],
+}
+
+impl InterContext {
+    // Match the AV1 block extent once for the whole edge. With a runtime
+    // length, each of the 13 stores can generate a separate jump table.
+    #[inline(never)]
+    fn write_edge(&self, dir: &BlockContext, pal_sz_uv: &mut [u8; 32], offset: i32, log2_len: u8) {
+        macro_rules! write {
+            ($n:literal) => {
+                CaseSet::<32, false>::one(dir, $n, offset as usize, |case, dir| {
+                    case.set_disjoint(&dir.seg_pred, self.seg_pred);
+                    case.set_disjoint(&dir.skip_mode, self.skip_mode);
+                    case.set_disjoint(&dir.intra, 0);
+                    case.set_disjoint(&dir.skip, self.skip);
+                    case.set_disjoint(&dir.pal_sz, 0);
+                    // AOMedia issue 2183: clear at luma coordinates even without chroma.
+                    case.set(pal_sz_uv, 0);
+                    case.set_disjoint(&dir.tx_intra, log2_len as i8);
+                    case.set_disjoint(&dir.comp_type, self.comp_type);
+                    case.set_disjoint(&dir.filter[0], self.filter[0]);
+                    case.set_disjoint(&dir.filter[1], self.filter[1]);
+                    case.set_disjoint(&dir.mode, self.mode);
+                    case.set_disjoint(&dir.r#ref[0], self.refs[0]);
+                    case.set_disjoint(&dir.r#ref[1], self.refs[1]);
+                })
+            };
+        }
+        match log2_len {
+            0 => write!(1),
+            1 => write!(2),
+            2 => write!(4),
+            3 => write!(8),
+            4 => write!(16),
+            5 => write!(32),
+            _ => unreachable!(),
+        }
+    }
+}
+
+#[test]
+fn inter_context_writes_only_the_selected_edge() {
+    let ctx = InterContext {
+        seg_pred: 1,
+        skip_mode: 1,
+        skip: 1,
+        comp_type: Some(CompInterType::Avg),
+        filter: [Rav1dFilterMode::Sharp8Tap, Rav1dFilterMode::Smooth8Tap],
+        mode: NEWMV,
+        refs: [2, 4],
+    };
+    for log_len in 0..=5 {
+        let mut edge = BlockContext::default();
+        edge.intra.get_mut().0.fill(1);
+        edge.pal_sz.get_mut().0.fill(7);
+        let mut uv = [5; 32];
+        let start = 32 - (1_usize << log_len);
+        ctx.write_edge(&edge, &mut uv, start as i32, log_len);
+        for (i, &size) in uv.iter().enumerate() {
+            let inside = i >= start;
+            assert_eq!(size, if inside { 0 } else { 5 });
+            assert_eq!(*edge.pal_sz.index(i), if inside { 0 } else { 7 });
+            assert_eq!(*edge.intra.index(i), u8::from(!inside));
+            assert_eq!(*edge.skip.index(i), u8::from(inside));
+            assert_eq!(*edge.mode.index(i), if inside { NEWMV } else { 0 });
+            assert_eq!(
+                *edge.comp_type.index(i),
+                if inside { ctx.comp_type } else { None }
+            );
+            assert_eq!(*edge.r#ref[1].index(i), if inside { 4 } else { 0 });
+        }
+    }
+}
+
 fn decode_b(
     c: &Rav1dContext,
     t: &mut Rav1dTaskContext,
@@ -3020,27 +3101,17 @@ fn decode_b(
             splat_oneref_mv(c, t, &f.rf, bs, &inter, bw4 as usize, bh4 as usize);
         }
 
-        CaseSet::<32, false>::many(
-            [(&t.l, 1), (ta, 0)],
-            [bh4 as usize, bw4 as usize],
-            [by4 as usize, bx4 as usize],
-            |case, (dir, dir_index)| {
-                case.set_disjoint(&dir.seg_pred, seg_pred.into());
-                case.set_disjoint(&dir.skip_mode, b.skip_mode);
-                case.set_disjoint(&dir.intra, 0);
-                case.set_disjoint(&dir.skip, b.skip);
-                case.set_disjoint(&dir.pal_sz, 0);
-                // see aomedia bug 2183 for why this is outside if (has_chroma)
-                case.set(&mut t.pal_sz_uv[dir_index], 0);
-                case.set_disjoint(&dir.tx_intra, b_dim[2 + dir_index] as i8);
-                case.set_disjoint(&dir.comp_type, comp_type);
-                case.set_disjoint(&dir.filter[0], filter[0]);
-                case.set_disjoint(&dir.filter[1], filter[1]);
-                case.set_disjoint(&dir.mode, inter_mode);
-                case.set_disjoint(&dir.r#ref[0], r#ref[0]);
-                case.set_disjoint(&dir.r#ref[1], r#ref[1]);
-            },
-        );
+        let ctx = InterContext {
+            seg_pred: seg_pred.into(),
+            skip_mode: b.skip_mode,
+            skip: b.skip,
+            comp_type,
+            filter,
+            mode: inter_mode,
+            refs: r#ref,
+        };
+        ctx.write_edge(&t.l, &mut t.pal_sz_uv[1], by4, b_dim[3]);
+        ctx.write_edge(ta, &mut t.pal_sz_uv[0], bx4, b_dim[2]);
 
         if has_chroma {
             CaseSet::<32, false>::many(

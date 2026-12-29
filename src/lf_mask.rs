@@ -4,7 +4,6 @@ use std::mem::MaybeUninit;
 
 use libc::ptrdiff_t;
 use parking_lot::RwLock;
-use zerocopy::FromBytes;
 
 use crate::align::{Align16, AlignedVec2, ArrayDefault};
 use crate::ctx::CaseSet;
@@ -260,6 +259,48 @@ fn mask_edges_inter(
     a[..w4].copy_from_slice(txa_slice);
 }
 
+/// Accumulate a uniform block boundary into the two independently owned
+/// mask words. Most large blocks border a single transform class, so OR
+/// the entire span once instead of updating the same atomic for every bit.
+#[inline]
+fn mask_boundary<const N: usize>(
+    masks: &[[RelaxedAtomic<u16>; 2]; N],
+    adjacent: &[u8],
+    start: usize,
+    class: u8,
+    word_bits: usize,
+) {
+    let len = adjacent.len();
+    let first = adjacent[0];
+    if class == 0
+        || match len {
+            4 => adjacent == [first; 4],
+            8 => adjacent == [first; 8],
+            16 => adjacent == [first; 16],
+            32 => adjacent == [first; 32],
+            _ => false,
+        }
+    {
+        let words = &masks[cmp::min(class, first) as usize];
+        let span = (((1u64 << len) - 1) << start) as u32;
+        let low = (span & ((1 << word_bits) - 1)) as u16;
+        let high = (span >> word_bits) as u16;
+        if low != 0 {
+            words[0].update(|it| it | low);
+        }
+        if high != 0 {
+            words[1].update(|it| it | high);
+        }
+    } else {
+        for (i, &neighbor) in adjacent.iter().enumerate() {
+            let pos = start + i;
+            let word = (pos >= word_bits) as usize;
+            let bit = 1u16 << (pos & (word_bits - 1));
+            masks[cmp::min(class, neighbor) as usize][word].update(|it| it | bit);
+        }
+    }
+}
+
 #[inline]
 fn mask_edges_uniform(
     masks: &[[[[RelaxedAtomic<u16>; 2]; 3]; 32]; 2],
@@ -278,23 +319,8 @@ fn mask_edges_uniform(
     let twl4c = cmp::min(2, twl4);
     let thl4c = cmp::min(2, thl4);
 
-    // left block edge
-    for y in 0..h4 {
-        let mask = 1u32 << (by4 + y);
-        let sidx = (mask >= 0x10000) as usize;
-        let smask = mask >> (sidx << 4);
-        masks[0][bx4][cmp::min(twl4c, l[y]) as usize][sidx].update(|it| it | smask as u16);
-    }
-
-    // top block edge
-    for x in 0..w4 {
-        let mask = 1u32 << (bx4 + x);
-        let sidx = (mask >= 0x10000) as usize;
-        let smask = mask >> (sidx << 4);
-        // SAFETY: No other mutable references to this sub-slice exist on other
-        // threads.
-        masks[1][by4][cmp::min(thl4c, a[x]) as usize][sidx].update(|it| it | smask as u16);
-    }
+    mask_boundary(&masks[0][bx4], &l[..h4], by4, twl4c, 16);
+    mask_boundary(&masks[1][by4], &a[..w4], bx4, thl4c, 16);
 
     if !skip {
         // inner (tx) left|right edges
@@ -358,28 +384,11 @@ fn mask_edges_chroma(
     let thl4 = t_dim.lh;
     let twl4c = (twl4 != 0) as u8;
     let thl4c = (thl4 != 0) as u8;
-    let vbits = 4 - ss_ver;
-    let hbits = 4 - ss_hor;
     let vmask = 16 >> ss_ver;
     let hmask = 16 >> ss_hor;
-    let vmax = 1u32 << vmask;
-    let hmax = 1u32 << hmask;
 
-    // left block edge
-    for y in 0..ch4 {
-        let mask = 1u32 << (cby4 + y);
-        let sidx = (mask >= vmax) as usize;
-        let smask = mask >> (sidx << vbits);
-        masks[0][cbx4][cmp::min(twl4c, l[y]) as usize][sidx].update(|it| it | smask as u16);
-    }
-
-    // top block edge
-    for x in 0..cw4 {
-        let mask = 1u32 << (cbx4 + x);
-        let sidx = (mask >= hmax) as usize;
-        let smask = mask >> (sidx << hbits);
-        masks[1][cby4][cmp::min(thl4c, a[x]) as usize][sidx].update(|it| it | smask as u16);
-    }
+    mask_boundary(&masks[0][cbx4], &l[..ch4], cby4, twl4c, vmask);
+    mask_boundary(&masks[1][cby4], &a[..cw4], cbx4, thl4c, hmask);
 
     if !skip_inter {
         // inner (tx) left|right edges
@@ -451,8 +460,7 @@ pub(crate) fn rav1d_create_lf_mask_intra(
     let bx4 = bx & 31;
     let by4 = by & 31;
 
-    let filter_level_yuv = filter_level.0.map(|a| a[0][0]);
-    let [filter_level_y, filter_level_uv] = *<[u16; 2]>::ref_from(&filter_level_yuv).unwrap();
+    let [y0, y1, u, v] = filter_level.0.map(|a| a[0][0]);
 
     if bw4 != 0 && bh4 != 0 {
         let mut level_cache_off = by * b4_stride + bx;
@@ -461,7 +469,7 @@ pub(crate) fn rav1d_create_lf_mask_intra(
                 let idx = 4 * (level_cache_off + x);
                 // `0.., ..2` is for Y
                 let lvl = &mut *level_cache.index_mut((idx + 0.., ..2));
-                *u16::mut_from(lvl).unwrap() = filter_level_y;
+                lvl.copy_from_slice(&[y0, y1]);
             }
             level_cache_off += b4_stride;
         }
@@ -498,7 +506,7 @@ pub(crate) fn rav1d_create_lf_mask_intra(
             let idx = 4 * (level_cache_off + x);
             // `2.., ..2` is for UV
             let lvl = &mut *level_cache.index_mut((idx + 2.., ..2));
-            *u16::mut_from(lvl).unwrap() = filter_level_uv;
+            lvl.copy_from_slice(&[u, v]);
         }
         level_cache_off += b4_stride;
     }
@@ -550,8 +558,7 @@ pub(crate) fn rav1d_create_lf_mask_inter(
     let bx4 = bx & 31;
     let by4 = by & 31;
 
-    let filter_level_yuv = filter_level.0.map(|a| a[r#ref][is_gmv]);
-    let [filter_level_y, filter_level_uv] = *<[u16; 2]>::ref_from(&filter_level_yuv).unwrap();
+    let [y0, y1, u, v] = filter_level.0.map(|a| a[r#ref][is_gmv]);
 
     if bw4 != 0 && bh4 != 0 {
         let mut level_cache_off = by * b4_stride + bx;
@@ -560,7 +567,7 @@ pub(crate) fn rav1d_create_lf_mask_inter(
                 let idx = 4 * (level_cache_off + x);
                 // `0.., ..2` is for Y
                 let lvl = &mut *level_cache.index_mut((idx + 0.., ..2));
-                *u16::mut_from(lvl).unwrap() = filter_level_y;
+                lvl.copy_from_slice(&[y0, y1]);
             }
             level_cache_off += b4_stride;
         }
@@ -614,7 +621,7 @@ pub(crate) fn rav1d_create_lf_mask_inter(
             let idx = 4 * (level_cache_off + x);
             // `2.., ..2` is for UV
             let lvl = &mut *level_cache.index_mut((idx + 2.., ..2));
-            *u16::mut_from(lvl).unwrap() = filter_level_uv;
+            lvl.copy_from_slice(&[u, v]);
         }
         level_cache_off += b4_stride;
     }
@@ -798,6 +805,35 @@ fn uniform_masks_match_recursive_path() {
                                 );
                             }
                         }
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn uniform_and_mixed_boundaries_match_individual_bits() {
+    for word_bits in [8, 16] {
+        for start in 0..word_bits * 2 {
+            for len in 1..=word_bits * 2 - start {
+                for class in 0..=2u8 {
+                    for neighbor in 0..=3u8 {
+                        let mut adjacent = [neighbor; 32];
+                        if neighbor == 3 {
+                            for (i, value) in adjacent.iter_mut().enumerate() {
+                                *value = (i % 3) as u8;
+                            }
+                        }
+                        let masks: [[RelaxedAtomic<u16>; 2]; 3] = Default::default();
+                        let mut expected = [[0u16; 2]; 3];
+                        for (i, &value) in adjacent[..len].iter().enumerate() {
+                            let pos = start + i;
+                            expected[cmp::min(class, value) as usize][pos / word_bits] |=
+                                1 << (pos % word_bits);
+                        }
+                        mask_boundary(&masks, &adjacent[..len], start, class, word_bits);
+                        assert_eq!(masks.map(|row| row.map(|word| word.get())), expected);
                     }
                 }
             }

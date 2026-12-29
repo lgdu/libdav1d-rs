@@ -42,19 +42,21 @@ fn backup2lines<BD: BitDepth>(
     dst_off: [usize; 3],
     src: [Rav1dPictureDataComponentOffset; 3],
     layout: Rav1dPixelLayout,
+    planes: Backup2x8Flags,
 ) {
-    let y_stride = src[0].pixel_stride::<BD>();
-    let y_len = 2 * y_stride.unsigned_abs();
-    let y_strides = if y_stride < 0 { 1 } else { 0 };
-    let y_src = src[0] + (6 + y_strides) * y_stride;
-    let y_dst_offset = dst_off[0].wrapping_add_signed(y_strides * y_stride);
-    BD::pixel_copy(
-        &mut dst_buf.mut_slice_as((y_dst_offset.., ..y_len)),
-        &y_src.slice::<BD>(y_len),
-        y_len,
-    );
-
-    if layout == Rav1dPixelLayout::I400 {
+    if planes.contains(Backup2x8Flags::Y) {
+        let y_stride = src[0].pixel_stride::<BD>();
+        let y_len = 2 * y_stride.unsigned_abs();
+        let y_strides = if y_stride < 0 { 1 } else { 0 };
+        let y_src = src[0] + (6 + y_strides) * y_stride;
+        let y_dst_offset = dst_off[0].wrapping_add_signed(y_strides * y_stride);
+        BD::pixel_copy(
+            &mut dst_buf.mut_slice_as((y_dst_offset.., ..y_len)),
+            &y_src.slice::<BD>(y_len),
+            y_len,
+        );
+    }
+    if !planes.contains(Backup2x8Flags::UV) {
         return;
     }
 
@@ -145,6 +147,14 @@ pub(crate) fn rav1d_cdef_brow<BD: BitDepth>(
     sbrow_start: bool,
     sby: c_int,
 ) {
+    let frame_hdr = f.frame_hdr();
+    // Strength entries not signaled in the frame header are zero. No
+    // block can consume top-line history for planes disabled throughout.
+    let planes = Backup2x8Flags::Y.select(frame_hdr.cdef.y_strength != [0; 8])
+        | Backup2x8Flags::UV.select(frame_hdr.cdef.uv_strength != [0; 8]);
+    if planes.is_empty() {
+        return;
+    }
     let bd = BD::from_c(f.bitdepth_max);
 
     let bitdepth_min_8 = match BD::BPC {
@@ -158,8 +168,7 @@ pub(crate) fn rav1d_cdef_brow<BD: BitDepth>(
     };
     let mut ptrs = p;
     let sbsz = 16;
-    let sb64w = f.sb128w << 1;
-    let frame_hdr = &***f.frame_hdr.as_ref().unwrap();
+    let sb64w = (f.bw + sbsz - 1) / sbsz;
     let damping = frame_hdr.cdef.damping + bitdepth_min_8;
     let layout: Rav1dPixelLayout = f.cur.p.layout;
     let uv_idx = (Rav1dPixelLayout::I444 as c_uint).wrapping_sub(layout as c_uint) as c_int;
@@ -201,7 +210,7 @@ pub(crate) fn rav1d_cdef_brow<BD: BitDepth>(
                 f.lf.cdef_line[!tf as usize][2]
                     .wrapping_add_signed(have_tt as isize * sby as isize * 8 * uv_stride),
             ];
-            backup2lines::<BD>(&f.lf.cdef_line_buf, cdef_top_bak, ptrs, layout);
+            backup2lines::<BD>(&f.lf.cdef_line_buf, cdef_top_bak, ptrs, layout, planes);
         }
 
         let mut iptrs = ptrs;
@@ -212,19 +221,17 @@ pub(crate) fn rav1d_cdef_brow<BD: BitDepth>(
         for sbx in 0..sb64w {
             let sb128x = sbx >> 1;
             let sb64_idx = ((by & sbsz) >> 3) + (sbx & 1);
-            let cdef_idx = f.lf.mask[(lflvl_offset + sb128x) as usize].cdef_idx[sb64_idx as usize]
-                .get() as c_int;
-            if cdef_idx == -1
+            let mask = &f.lf.mask[(lflvl_offset + sb128x) as usize];
+            let cdef_idx = mask.cdef_idx[sb64_idx as usize].get() as c_int;
+            // A 64-pixel band occupies just one half of the 128-pixel mask.
+            let noskip_mask = mask.noskip_mask[by_idx as usize][(sbx & 1) as usize].get();
+            if noskip_mask == 0
+                || cdef_idx == -1
                 || frame_hdr.cdef.y_strength[cdef_idx as usize] == 0
                     && frame_hdr.cdef.uv_strength[cdef_idx as usize] == 0
             {
                 last_skip = true;
             } else {
-                // Create a complete 32-bit mask for the sb row ahead of time.
-                let noskip_row =
-                    &f.lf.mask[(lflvl_offset + sb128x) as usize].noskip_mask[by_idx as usize];
-                let noskip_mask = (noskip_row[1].get() as u32) << 16 | noskip_row[0].get() as u32;
-
                 let y_lvl = frame_hdr.cdef.y_strength[cdef_idx as usize];
                 let uv_lvl = frame_hdr.cdef.uv_strength[cdef_idx as usize];
                 let flag =
@@ -247,7 +254,7 @@ pub(crate) fn rav1d_cdef_brow<BD: BitDepth>(
                     }
 
                     // check if this 8x8 block had any coded coefficients; if not, go to the next block
-                    let bx_mask: u32 = 3 << (bx & 30);
+                    let bx_mask: u16 = 3 << (bx & 14);
                     if noskip_mask & bx_mask == 0 {
                         last_skip = true;
                     } else {
@@ -262,8 +269,12 @@ pub(crate) fn rav1d_cdef_brow<BD: BitDepth>(
                             // there, so do it here instead
                             backup2x8::<BD>(&mut lr_bak[bit as usize], &bptrs, 0, layout, do_left);
                         }
-                        if edges.contains(CdefEdgeFlags::HAVE_RIGHT) {
-                            // backup pre-filter data for next iteration
+                        // A skipped neighbor never reads this backup. The
+                        // first active block after a gap reads left pixels
+                        // directly. At a band boundary keep the backup.
+                        if edges.contains(CdefEdgeFlags::HAVE_RIGHT)
+                            && (bx & 14 == 14 || noskip_mask & (bx_mask << 2) != 0)
+                        {
                             backup2x8::<BD>(&mut lr_bak[!bit as usize], &bptrs, 8, layout, flag);
                         }
 

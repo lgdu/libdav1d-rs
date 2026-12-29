@@ -6,6 +6,7 @@ use std::{array, cmp};
 use crate::align::{AlignedVec2, AlignedVec64};
 use crate::disjoint_mut::DisjointMut;
 use crate::include::common::bitdepth::BitDepth;
+use crate::include::dav1d::dav1d::Rav1dInloopFilterType;
 use crate::include::dav1d::headers::{Rav1dFrameHeader, Rav1dPixelLayout};
 use crate::include::dav1d::picture::Rav1dPictureDataComponentOffset;
 use crate::internal::{Rav1dBitDepthDSPContext, Rav1dContext, Rav1dFrameData};
@@ -148,13 +149,28 @@ pub(crate) fn rav1d_copy_lpf<BD: BitDepth>(
     src: [Rav1dPictureDataComponentOffset; 3],
     sby: c_int,
 ) {
-    let bd = BD::from_c(f.bitdepth_max);
-
+    // Single-threaded CDEF saves its own two-line history in cdef_line_buf.
+    // Only workers crossing a superblock row can consume the shared LPF copy.
     let have_tt = (c.tc.len() > 1) as c_int;
-    let frame_hdr = &***f.frame_hdr.as_ref().unwrap();
+    let seq_hdr = f.seq_hdr();
+    let cdef_backup =
+        have_tt != 0 && seq_hdr.cdef != 0 && c.inloop_filters.contains(Rav1dInloopFilterType::CDEF);
+    let restore_planes = if c
+        .inloop_filters
+        .contains(Rav1dInloopFilterType::RESTORATION)
+    {
+        f.lf.restore_planes
+    } else {
+        LrRestorePlanes::empty()
+    };
+    if !cdef_backup && restore_planes.is_empty() {
+        return;
+    }
+
+    let bd = BD::from_c(f.bitdepth_max);
+    let frame_hdr = f.frame_hdr();
     let resize = (frame_hdr.size.width[0] != frame_hdr.size.width[1]) as c_int;
     let offset_y = 8 * (sby != 0) as c_int;
-    let seq_hdr = &***f.seq_hdr.as_ref().unwrap();
     let tt_off = have_tt * sby * (4 << seq_hdr.sb128);
     let sr_cur_data = &f.sr_cur.p.data.as_ref().unwrap().data;
     let dst = array::from_fn::<_, 3, _>(|i| {
@@ -164,10 +180,7 @@ pub(crate) fn rav1d_copy_lpf<BD: BitDepth>(
         Rav1dPictureDataComponentOffset { data, offset }
     });
 
-    // TODO Also check block level restore type to reduce copying.
-    let restore_planes = f.lf.restore_planes;
-
-    if seq_hdr.cdef != 0 || restore_planes.contains(LrRestorePlanes::Y) {
+    if cdef_backup || restore_planes.contains(LrRestorePlanes::Y) {
         let h = f.cur.p.h;
         let w = f.bw << 2;
         let row_h = cmp::min((sby + 1) << 6 + seq_hdr.sb128, h - 1);
@@ -198,7 +211,7 @@ pub(crate) fn rav1d_copy_lpf<BD: BitDepth>(
                 bd,
             );
         }
-        if have_tt != 0 && resize != 0 {
+        if cdef_backup && resize != 0 {
             let cdef_off_y = (sby * 4) as isize * src[0].pixel_stride::<BD>();
             let cdef_plane_y_sz = 4 * f.sbh as isize * src[0].pixel_stride::<BD>();
             let y_span = cdef_plane_y_sz - src[0].pixel_stride::<BD>();
@@ -229,7 +242,7 @@ pub(crate) fn rav1d_copy_lpf<BD: BitDepth>(
             );
         }
     }
-    if (seq_hdr.cdef != 0 || restore_planes.intersects(LrRestorePlanes::UV))
+    if (cdef_backup || restore_planes.intersects(LrRestorePlanes::UV))
         && f.cur.p.layout != Rav1dPixelLayout::I400
     {
         let ss_ver = (f.sr_cur.p.p.layout == Rav1dPixelLayout::I420) as c_int;
@@ -240,7 +253,7 @@ pub(crate) fn rav1d_copy_lpf<BD: BitDepth>(
         let offset_uv = offset_y >> ss_ver;
         let y_stripe_0 = (sby << 6 - ss_ver + seq_hdr.sb128 as c_int) - offset_uv;
         let cdef_off_uv = sby as isize * 4 * src[1].pixel_stride::<BD>();
-        if seq_hdr.cdef != 0 || restore_planes.contains(LrRestorePlanes::U) {
+        if cdef_backup || restore_planes.contains(LrRestorePlanes::U) {
             if restore_planes.contains(LrRestorePlanes::U) || resize == 0 {
                 backup_lpf::<BD>(
                     c,
@@ -267,7 +280,7 @@ pub(crate) fn rav1d_copy_lpf<BD: BitDepth>(
                     bd,
                 );
             }
-            if have_tt != 0 && resize != 0 {
+            if cdef_backup && resize != 0 {
                 let cdef_plane_uv_sz = 4 * f.sbh as isize * src[1].pixel_stride::<BD>();
                 let uv_span = cdef_plane_uv_sz - src[1].pixel_stride::<BD>();
                 let cdef_line_start =
@@ -298,7 +311,7 @@ pub(crate) fn rav1d_copy_lpf<BD: BitDepth>(
                 );
             }
         }
-        if seq_hdr.cdef != 0 || restore_planes.contains(LrRestorePlanes::V) {
+        if cdef_backup || restore_planes.contains(LrRestorePlanes::V) {
             if restore_planes.contains(LrRestorePlanes::V) || resize == 0 {
                 backup_lpf::<BD>(
                     c,
@@ -325,7 +338,7 @@ pub(crate) fn rav1d_copy_lpf<BD: BitDepth>(
                     bd,
                 );
             }
-            if have_tt != 0 && resize != 0 {
+            if cdef_backup && resize != 0 {
                 let cdef_plane_uv_sz = 4 * f.sbh as isize * src[2].pixel_stride::<BD>();
                 let uv_span = cdef_plane_uv_sz - src[2].pixel_stride::<BD>();
                 let cdef_line_start =
@@ -391,6 +404,9 @@ fn filter_plane_cols_y<BD: BitDepth>(
         } else {
             mask.each_ref().map(|[_, b]| b.get() as u32)
         };
+        if hmask[0] | hmask[1] | hmask[2] == 0 {
+            continue;
+        }
         let lvl = |y| lvl + (4 * x + y);
         lf_sb.y.h.call::<BD>(f, y_dst(x), &hmask, lvl(0), len);
     }
@@ -423,6 +439,9 @@ fn filter_plane_rows_y<BD: BitDepth>(
         let vmask = mask[y % mask.len()] // To elide the bounds check.
             .each_ref()
             .map(|[a, b]| a.get() as u32 | ((b.get() as u32) << 16));
+        if vmask[0] | vmask[1] | vmask[2] == 0 {
+            continue;
+        }
         let lvl = |y| lvl + (4 * i * b4_stride + y);
         lf_sb.y.v.call::<BD>(f, y_dst(i), &vmask, lvl(1), w);
     }
@@ -465,6 +484,9 @@ fn filter_plane_cols_uv<BD: BitDepth>(
             mask.each_ref().map(|[_, b]| b.get() as u32)
         };
         let hmask = [hmask[0], hmask[1], 0];
+        if hmask[0] | hmask[1] == 0 {
+            continue;
+        }
         let lvl = |y| lvl + (4 * x + y);
         lf_sb.uv.h.call::<BD>(f, u_dst(x), &hmask, lvl(2), len);
         lf_sb.uv.h.call::<BD>(f, v_dst(x), &hmask, lvl(3), len);
@@ -503,6 +525,9 @@ fn filter_plane_rows_uv<BD: BitDepth>(
             .each_ref()
             .map(|[a, b]| a.get() as u32 | ((b.get() as u32) << (16 >> ss_hor)));
         let vmask = [vmask[0], vmask[1], 0];
+        if vmask[0] | vmask[1] == 0 {
+            continue;
+        }
         let lvl = |y| lvl + (4 * i * b4_stride + y);
         lf_sb.uv.v.call::<BD>(f, u_dst(i), &vmask, lvl(2), w);
         lf_sb.uv.v.call::<BD>(f, v_dst(i), &vmask, lvl(3), w);
