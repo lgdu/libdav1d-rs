@@ -10,7 +10,7 @@ use crate::strided::Strided as _;
 // Without interpolation, prep(a) = (a << intermediate_bits) - PREP_BIAS.
 // Both biases and the shift cancel in avg(), leaving (a + b + 1) >> 1.
 // Fixed widths let LLVM lower the loop to packed unsigned rounded averages.
-#[inline]
+#[inline(always)]
 fn avg_row<BD: BitDepth, const W: usize>(dst: &mut [BD::Pixel], a: &[BD::Pixel], b: &[BD::Pixel]) {
     let (dst, a, b) = (&mut dst[..W], &a[..W], &b[..W]);
     for i in 0..W {
@@ -93,6 +93,8 @@ pub(crate) fn try_avg<BD: BitDepth>(
     }
     let dst = &f.cur.data.as_ref().unwrap().data;
     let [ra, rb] = refs.map(|r| &r.data.as_ref().unwrap().data);
+    #[cfg(all(feature = "asm", target_arch = "x86_64"))]
+    let avx2 = crate::cpu::rav1d_get_cpu_flags().contains(crate::cpu::CpuFlags::AVX2);
     for pl in 0..if has_uv { 3 } else { 1 } {
         let (sx, sy) = if pl == 0 { (0, 0) } else { (sx, sy) };
         let mut planes = [
@@ -106,8 +108,9 @@ pub(crate) fn try_avg<BD: BitDepth>(
         let [d, l, r] = planes;
         let (w, h) = (w >> sx, h >> sy);
         #[cfg(all(feature = "asm", target_arch = "x86_64"))]
-        if is_x86_feature_detected!("avx2") {
-            // SAFETY: CPU and OS support for AVX2 was just checked.
+        if avx2 {
+            // SAFETY: dispatch uses the detected CPU and OS flags, subject
+            // to the same user mask as the other MC functions.
             unsafe { avg_avx2::<BD>(d, l, r, w, h) };
             continue;
         }

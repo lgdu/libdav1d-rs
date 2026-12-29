@@ -2806,47 +2806,61 @@ pub(crate) fn rav1d_recon_b_intra<BD: BitDepth>(
     }
 }
 
-// With zero displacement, one size/edge check covers all three planes.
-// The caller excludes warped, sub-8x8, blended, and compound predictions.
-fn try_copy_block<BD: BitDepth>(
+// Test a whole axis once for all planes, in luma units. A fractional
+// position may need three preceding and four following samples. Checking
+// the coarsest plane also bounds the luma taps. At odd frame edges we
+// may conservatively fall back to mc(), which handles edge emulation.
+#[inline]
+fn translation_axis(origin: i32, len: i32, frame: i32, mv: i16, sub: i32) -> Option<i32> {
+    let start = origin + (mv as i32 >> 3);
+    let fractional = mv as i32 & ((8 << sub) - 1) != 0;
+    let margin = (fractional as i32) << sub;
+    (start >= 3 * margin && start + len + 4 * margin <= frame).then_some(start)
+}
+
+// Unscaled single-reference translation, with no warping or blending.
+// The caller excludes sub-8x8 blocks, which can share chroma predictors.
+fn try_translation<BD: BitDepth>(
     f: &Rav1dFrameData,
     pos: Bxy,
-    refidx: usize,
+    inter: &Av1BlockInter,
     w: i32,
     h: i32,
 ) -> bool {
     let p = &f.cur.p;
-    let r = &f.refp[refidx].p;
-    let (x, y) = (pos.x * 4, pos.y * 4);
-    if r.p.w != p.w || r.p.h != p.h || x + w > p.w || y + h > p.h {
+    let r = &f.refp[inter.r#ref[0] as usize].p;
+    if r.p.w != p.w || r.p.h != p.h {
         return false;
     }
+    let (x, y) = (pos.x * 4, pos.y * 4);
+    let mv = inter.nd.one_d.mv[0];
+    let has_uv = p.layout != Rav1dPixelLayout::I400;
+    let sx = (has_uv && p.layout != Rav1dPixelLayout::I444) as i32;
+    let sy = (p.layout == Rav1dPixelLayout::I420) as i32;
+    let Some(rx) = translation_axis(x, w, p.w, mv.x, sx) else {
+        return false;
+    };
+    let Some(ry) = translation_axis(y, h, p.h, mv.y, sy) else {
+        return false;
+    };
     let bd = BD::from_c(f.bitdepth_max);
     let dst = &f.cur.data.as_ref().unwrap().data;
     let src = &r.data.as_ref().unwrap().data;
-    let planes = if p.layout == Rav1dPixelLayout::I400 {
-        1
+    let filter = if mv == Mv::ZERO {
+        Filter2d::Bilinear
     } else {
-        3
+        inter.filter2d
     };
-    for pl in 0..planes {
-        let sx = (pl != 0 && p.layout != Rav1dPixelLayout::I444) as u8;
-        let sy = (pl != 0 && p.layout == Rav1dPixelLayout::I420) as u8;
-        let at = |plane: Rav1dPictureDataComponentOffset<'_>| {
-            (x >> sx) as isize + (y >> sy) as isize * plane.pixel_stride::<BD>()
-        };
+    for pl in 0..if has_uv { 3 } else { 1 } {
+        let (sx, sy) = if pl == 0 { (0, 0) } else { (sx, sy) };
         let d = dst[pl].with_offset::<BD>();
         let s = src[pl].with_offset::<BD>();
-        // All interpolation filters reduce to the same copy at (0, 0).
-        f.dsp.mc.mc[Filter2d::Bilinear].call::<BD>(
-            d + at(d),
-            s + at(s),
-            w >> sx,
-            h >> sy,
-            0,
-            0,
-            bd,
-        );
+        let d = d + (x >> sx) as isize + (y >> sy) as isize * d.pixel_stride::<BD>();
+        let s = s + (rx >> sx) as isize + (ry >> sy) as isize * s.pixel_stride::<BD>();
+        // Convert eighth-pixel motion to sixteenths of a plane sample.
+        let mx = (mv.x as i32) << (1 - sx) & 15;
+        let my = (mv.y as i32) << (1 - sy) & 15;
+        f.dsp.mc.mc[filter].call::<BD>(d, s, w >> sx, h >> sy, mx, my, bd);
     }
     true
 }
@@ -2939,13 +2953,12 @@ pub(crate) fn rav1d_recon_b_inter<BD: BitDepth>(
             }
         }
     } else if inter.comp_type.is_none()
-        && inter.nd.one_d.mv[0] == Mv::ZERO
         && inter.motion_mode == MotionMode::Translation
         && inter.interintra_type.is_none()
         && bw4 >= 2
         && bh4 >= 2
         && (inter.inter_mode != GLOBALMV || f.gmv_warp_allowed[inter.r#ref[0] as usize] == 0)
-        && try_copy_block::<BD>(f, t.b, inter.r#ref[0] as usize, bw4 * 4, bh4 * 4)
+        && try_translation::<BD>(f, t.b, inter, bw4 * 4, bh4 * 4)
     {
         t.tl_4x4_filter = inter.filter2d;
     } else if inter.comp_type == Some(CompInterType::Avg)
@@ -4216,4 +4229,39 @@ pub(crate) fn rav1d_read_pal_uv<BD: BitDepth>(
     }
 
     pal_sz
+}
+
+#[cfg(test)]
+mod translation_tests {
+    use super::translation_axis;
+
+    #[test]
+    fn accepted_translations_keep_each_planes_filter_taps_in_bounds() {
+        // Exercise both parities at the frame edge, negative displacement,
+        // odd-pixel chroma phases and every fractional motion phase.
+        for frame in [63, 64, 65] {
+            for origin in (0..frame).step_by(8) {
+                for len in [8, 16, 32, 64] {
+                    for sub in 0..=1 {
+                        for mv in -512i16..=512 {
+                            let Some(start) = translation_axis(origin, len, frame, mv, sub) else {
+                                assert!(mv != 0 || origin + len > frame);
+                                continue;
+                            };
+                            for shift in 0..=sub {
+                                let unit = 8 << shift;
+                                let off = (origin >> shift) + i32::from(mv).div_euclid(unit);
+                                let frac = i32::from(mv).rem_euclid(unit);
+                                let end = off + (len >> shift);
+                                let limit = (frame + shift) >> shift;
+                                assert_eq!(start >> shift, off);
+                                assert!(off >= if frac == 0 { 0 } else { 3 });
+                                assert!(end + if frac == 0 { 0 } else { 4 } <= limit);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
 }
