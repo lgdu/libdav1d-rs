@@ -37,9 +37,9 @@ pub const DAV1D_INLOOPFILTER_RESTORATION: Dav1dInloopFilterType =
 bitflags! {
     #[derive(Clone, Copy, PartialEq, Eq, Hash, Default)]
     pub struct Rav1dInloopFilterType: u8 {
-        const DEBLOCK = 1 << 1;
-        const CDEF = 1 << 2;
-        const RESTORATION = 1 << 3;
+        const DEBLOCK = 1 << 0;
+        const CDEF = 1 << 1;
+        const RESTORATION = 1 << 2;
     }
 }
 

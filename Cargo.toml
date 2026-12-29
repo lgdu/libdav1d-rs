@@ -1,18 +1,14 @@
-[workspace]
-members = [".", "tools"]
-default-members = [".", "tools"]
-
 [package]
 name = "rav1d"
 authors = ["Rav1d Developers", "Prossimo"]
-version = "1.1.1"
+version = "1.1.1-lgdu.1"
 edition = "2021"
 rust-version = "1.85"
 description = "Rust port of the dav1d AV1 decoder"
 license = "BSD-2-Clause"
-repository = "https://github.com/memorysafety/rav1d"
+repository = "https://github.com/lgdu/libdav1d-rs"
 # The arm `.S` files `#include` `src/arm/asm-offsets.h`, so keep it despite `*.h`.
-exclude = ["*.c", "*.h", "!src/arm/asm-offsets.h", "*.in", "meson*", "tests/", "doc/", "package/"]
+exclude = ["bench/", ".github/"]
 
 [lib]
 crate-type = ["staticlib", "rlib"]
