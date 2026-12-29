@@ -16,11 +16,10 @@ use crate::dequant_tables::DAV1D_DQ_TBL;
 use crate::disjoint_mut::{DisjointMut, DisjointMutSlice};
 use crate::enum_map::{enum_map, enum_map_ty, DefaultValue};
 use crate::env::{
-    av1_get_bwd_ref_1_ctx, av1_get_bwd_ref_ctx, av1_get_fwd_ref_1_ctx, av1_get_fwd_ref_2_ctx,
-    av1_get_fwd_ref_ctx, av1_get_ref_ctx, av1_get_uni_p1_ctx, fix_mv_precision,
-    gather_left_partition_prob, gather_top_partition_prob, get_comp_ctx, get_comp_dir_ctx,
-    get_cur_frame_segid, get_drl_context, get_filter_ctx, get_gmv_2d, get_intra_ctx,
-    get_jnt_comp_ctx, get_mask_comp_ctx, get_partition_ctx, get_poc_diff, get_tx_ctx, BlockContext,
+    fix_mv_precision, gather_left_partition_prob, gather_top_partition_prob, get_comp_ctx,
+    get_comp_dir_ctx, get_cur_frame_segid, get_drl_context, get_filter_ctx, get_gmv_2d,
+    get_intra_ctx, get_jnt_comp_ctx, get_mask_comp_ctx, get_partition_ctx, get_poc_diff,
+    get_tx_ctx, BlockContext, RefContexts, RefDecision,
 };
 use crate::error::{Rav1dError, Rav1dResult};
 use crate::extensions::OptionError as _;
@@ -1921,6 +1920,7 @@ fn decode_b<P: BlockPass>(
             rav1d_create_lf_mask_intra(
                 &f.lf.mask[t.lf_mask.unwrap()],
                 &f.lf.level,
+                c.tc.len() == 1,
                 f.b4_stride,
                 &lflvl[b.seg_id.get()],
                 t.b,
@@ -2279,23 +2279,24 @@ fn decode_b<P: BlockPass>(
             }
         } else if is_comp {
             let dir_ctx = get_comp_dir_ctx(ta, &t.l, by4, bx4, have_top, have_left);
+            let refs = RefContexts::new(ta, &t.l, by4, bx4, have_top, have_left);
             let r#ref = if rav1d_msac_decode_bool_adapt(
                 &mut ts_c.msac,
                 &mut ts_c.cdf.mi.comp_dir[dir_ctx as usize],
             ) {
                 // bidir - first reference (fw)
-                let ctx1 = av1_get_fwd_ref_ctx(ta, &t.l, by4, bx4, have_top, have_left);
+                let ctx1 = refs.get(RefDecision::Forward);
                 let ref0 = if rav1d_msac_decode_bool_adapt(
                     &mut ts_c.msac,
                     &mut ts_c.cdf.mi.comp_fwd_ref[0][ctx1 as usize],
                 ) {
-                    let ctx2 = av1_get_fwd_ref_2_ctx(ta, &t.l, by4, bx4, have_top, have_left);
+                    let ctx2 = refs.get(RefDecision::Forward2);
                     2 + rav1d_msac_decode_bool_adapt(
                         &mut ts_c.msac,
                         &mut ts_c.cdf.mi.comp_fwd_ref[2][ctx2 as usize],
                     ) as i8
                 } else {
-                    let ctx2 = av1_get_fwd_ref_1_ctx(ta, &t.l, by4, bx4, have_top, have_left);
+                    let ctx2 = refs.get(RefDecision::Forward1);
                     rav1d_msac_decode_bool_adapt(
                         &mut ts_c.msac,
                         &mut ts_c.cdf.mi.comp_fwd_ref[1][ctx2 as usize],
@@ -2303,14 +2304,14 @@ fn decode_b<P: BlockPass>(
                 };
 
                 // second reference (bw)
-                let ctx3 = av1_get_bwd_ref_ctx(ta, &t.l, by4, bx4, have_top, have_left);
+                let ctx3 = refs.get(RefDecision::Backward);
                 let ref1 = if rav1d_msac_decode_bool_adapt(
                     &mut ts_c.msac,
                     &mut ts_c.cdf.mi.comp_bwd_ref[0][ctx3 as usize],
                 ) {
                     6
                 } else {
-                    let ctx4 = av1_get_bwd_ref_1_ctx(ta, &t.l, by4, bx4, have_top, have_left);
+                    let ctx4 = refs.get(RefDecision::Backward1);
                     4 + rav1d_msac_decode_bool_adapt(
                         &mut ts_c.msac,
                         &mut ts_c.cdf.mi.comp_bwd_ref[1][ctx4 as usize],
@@ -2320,14 +2321,14 @@ fn decode_b<P: BlockPass>(
                 [ref0, ref1]
             } else {
                 // unidir
-                let uctx_p = av1_get_ref_ctx(ta, &t.l, by4, bx4, have_top, have_left);
+                let uctx_p = refs.get(RefDecision::Direction);
                 if rav1d_msac_decode_bool_adapt(
                     &mut ts_c.msac,
                     &mut ts_c.cdf.mi.comp_uni_ref[0][uctx_p as usize],
                 ) {
                     [4, 6]
                 } else {
-                    let uctx_p1 = av1_get_uni_p1_ctx(ta, &t.l, by4, bx4, have_top, have_left);
+                    let uctx_p1 = refs.get(RefDecision::UniP1);
                     let mut r#ref = [
                         0,
                         1 + rav1d_msac_decode_bool_adapt(
@@ -2337,8 +2338,7 @@ fn decode_b<P: BlockPass>(
                     ];
 
                     if r#ref[1] == 2 {
-                        let uctx_p2 =
-                            av1_get_fwd_ref_2_ctx(ta, &t.l, by4, bx4, have_top, have_left);
+                        let uctx_p2 = refs.get(RefDecision::Forward2);
                         r#ref[1] += rav1d_msac_decode_bool_adapt(
                             &mut ts_c.msac,
                             &mut ts_c.cdf.mi.comp_uni_ref[2][uctx_p2 as usize],
@@ -2599,37 +2599,38 @@ fn decode_b<P: BlockPass>(
             } else if let Some(_) = seg.filter(|seg| seg.globalmv != 0 || seg.skip != 0) {
                 0
             } else {
-                let ctx1 = av1_get_ref_ctx(ta, &t.l, by4, bx4, have_top, have_left);
+                let refs = RefContexts::new(ta, &t.l, by4, bx4, have_top, have_left);
+                let ctx1 = refs.get(RefDecision::Direction);
                 let ref0 = if rav1d_msac_decode_bool_adapt(
                     &mut ts_c.msac,
                     &mut ts_c.cdf.mi.r#ref[0][ctx1 as usize],
                 ) {
-                    let ctx2 = av1_get_bwd_ref_ctx(ta, &t.l, by4, bx4, have_top, have_left);
+                    let ctx2 = refs.get(RefDecision::Backward);
                     if rav1d_msac_decode_bool_adapt(
                         &mut ts_c.msac,
                         &mut ts_c.cdf.mi.r#ref[1][ctx2 as usize],
                     ) {
                         6
                     } else {
-                        let ctx3 = av1_get_bwd_ref_1_ctx(ta, &t.l, by4, bx4, have_top, have_left);
+                        let ctx3 = refs.get(RefDecision::Backward1);
                         4 + rav1d_msac_decode_bool_adapt(
                             &mut ts_c.msac,
                             &mut ts_c.cdf.mi.r#ref[5][ctx3 as usize],
                         ) as i8
                     }
                 } else {
-                    let ctx2 = av1_get_fwd_ref_ctx(ta, &t.l, by4, bx4, have_top, have_left);
+                    let ctx2 = refs.get(RefDecision::Forward);
                     if rav1d_msac_decode_bool_adapt(
                         &mut ts_c.msac,
                         &mut ts_c.cdf.mi.r#ref[2][ctx2 as usize],
                     ) {
-                        let ctx3 = av1_get_fwd_ref_2_ctx(ta, &t.l, by4, bx4, have_top, have_left);
+                        let ctx3 = refs.get(RefDecision::Forward2);
                         2 + rav1d_msac_decode_bool_adapt(
                             &mut ts_c.msac,
                             &mut ts_c.cdf.mi.r#ref[4][ctx3 as usize],
                         ) as i8
                     } else {
-                        let ctx3 = av1_get_fwd_ref_1_ctx(ta, &t.l, by4, bx4, have_top, have_left);
+                        let ctx3 = refs.get(RefDecision::Forward1);
                         rav1d_msac_decode_bool_adapt(
                             &mut ts_c.msac,
                             &mut ts_c.cdf.mi.r#ref[3][ctx3 as usize],
@@ -2855,28 +2856,29 @@ fn decode_b<P: BlockPass>(
                 && (have_left && findoddzero(&t.l.intra.index(by4 as usize..(by4 + h4) as usize))
                     || have_top && findoddzero(&ta.intra.index(bx4 as usize..(bx4 + w4) as usize)))
             {
-                // reaching here means the block allows obmc - check warp by
-                // finding matching-ref blocks in top/left edges
-                let mut mask = [0, 0];
-                find_matching_ref(
-                    f,
-                    t,
-                    intra_edge_flags,
-                    bw4,
-                    bh4,
-                    w4,
-                    h4,
-                    have_left,
-                    have_top,
-                    r#ref[0],
-                    &mut mask,
-                );
-                let allow_warp = (f.svc[r#ref[0] as usize][0].scale == 0
+                // OBMC is allowed here, but only warp needs matching neighbours.
+                let can_warp = frame_hdr.warp_motion != 0
                     && !frame_hdr.force_integer_mv
-                    && frame_hdr.warp_motion != 0
-                    && mask[0] | mask[1] != 0) as c_int;
+                    && f.svc[r#ref[0] as usize][0].scale == 0;
+                let mut mask = [0, 0];
+                if can_warp || debug_block_info!(f, t.b) {
+                    find_matching_ref(
+                        f,
+                        t,
+                        intra_edge_flags,
+                        bw4,
+                        bh4,
+                        w4,
+                        h4,
+                        have_left,
+                        have_top,
+                        r#ref[0],
+                        &mut mask,
+                    );
+                }
+                let allow_warp = can_warp && mask[0] | mask[1] != 0;
 
-                motion_mode = MotionMode::from_repr(if allow_warp != 0 {
+                motion_mode = MotionMode::from_repr(if allow_warp {
                     rav1d_msac_decode_symbol_adapt4(
                         &mut ts_c.msac,
                         &mut ts_c.cdf.mi.motion_mode[bs as usize],
@@ -3063,6 +3065,7 @@ fn decode_b<P: BlockPass>(
             rav1d_create_lf_mask_inter(
                 &f.lf.mask[t.lf_mask.unwrap()],
                 &f.lf.level,
+                c.tc.len() == 1,
                 f.b4_stride,
                 // In C, the inner dimensions (`ref`, `is_gmv`) are offset,
                 // but then cast back to a pointer to the full array,

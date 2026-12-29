@@ -19,12 +19,32 @@ fn avg_row<BD: BitDepth, const W: usize>(dst: &mut [BD::Pixel], a: &[BD::Pixel],
 }
 
 #[inline(always)]
-fn avg_block<BD: BitDepth, const W: usize>(dst: Plane, a: Plane, b: Plane, h: i32) {
+fn avg_block<BD: BitDepth, const W: usize>(dst: Plane, a: Plane, b: Plane, h: i32, serial: bool) {
     let (ds, sa, sb) = (
         dst.pixel_stride::<BD>(),
         a.pixel_stride::<BD>(),
         b.pixel_stride::<BD>(),
     );
+    // With one worker the gaps between rows cannot belong to a concurrent
+    // tile or filter. Borrow each span once, ending at the last pixel (not
+    // at the next stride, which can be beyond the bottom of the plane).
+    if serial && ds > 0 && ds == sa && ds == sb {
+        let stride = ds as usize;
+        let last = stride.checked_mul((h - 1) as usize).unwrap();
+        let span = last.checked_add(W).unwrap();
+        let mut dst = dst.slice_mut::<BD>(span);
+        let a = a.slice::<BD>(span);
+        let b = b.slice::<BD>(span);
+        let mut start = 0;
+        while start <= last {
+            let row = start..start + W;
+            avg_row::<BD, W>(&mut dst[row.clone()], &a[row.clone()], &b[row]);
+            start += stride;
+        }
+        return;
+    }
+    // Parallel decoding must keep the guards specific to each row. This
+    // path also supports different or negative strides from custom allocators.
     for y in 0..h as isize {
         avg_row::<BD, W>(
             &mut (dst + y * ds).slice_mut::<BD>(W),
@@ -38,19 +58,19 @@ fn avg_block<BD: BitDepth, const W: usize>(dst: Plane, a: Plane, b: Plane, h: i3
 // rounded average, including when it is widened to process 32 bytes at once.
 #[cfg(all(feature = "asm", target_arch = "x86_64"))]
 #[target_feature(enable = "avx2")]
-unsafe fn avg_avx2<BD: BitDepth>(d: Plane, a: Plane, b: Plane, w: i32, h: i32) {
-    avg_plane::<BD>(d, a, b, w, h);
+unsafe fn avg_avx2<BD: BitDepth>(d: Plane, a: Plane, b: Plane, w: i32, h: i32, serial: bool) {
+    avg_plane::<BD>(d, a, b, w, h, serial);
 }
 
 #[inline(always)]
-fn avg_plane<BD: BitDepth>(d: Plane, a: Plane, b: Plane, w: i32, h: i32) {
+fn avg_plane<BD: BitDepth>(d: Plane, a: Plane, b: Plane, w: i32, h: i32, serial: bool) {
     match w {
-        4 => avg_block::<BD, 4>(d, a, b, h),
-        8 => avg_block::<BD, 8>(d, a, b, h),
-        16 => avg_block::<BD, 16>(d, a, b, h),
-        32 => avg_block::<BD, 32>(d, a, b, h),
-        64 => avg_block::<BD, 64>(d, a, b, h),
-        128 => avg_block::<BD, 128>(d, a, b, h),
+        4 => avg_block::<BD, 4>(d, a, b, h, serial),
+        8 => avg_block::<BD, 8>(d, a, b, h, serial),
+        16 => avg_block::<BD, 16>(d, a, b, h, serial),
+        32 => avg_block::<BD, 32>(d, a, b, h, serial),
+        64 => avg_block::<BD, 64>(d, a, b, h, serial),
+        128 => avg_block::<BD, 128>(d, a, b, h, serial),
         _ => unreachable!("AV1 block width"),
     }
 }
@@ -93,6 +113,8 @@ pub(crate) fn try_avg<BD: BitDepth>(
     }
     let dst = &f.cur.data.as_ref().unwrap().data;
     let [ra, rb] = refs.map(|r| &r.data.as_ref().unwrap().data);
+    // rav1d_refmvs_init_frame records both worker counts for every inter frame.
+    let serial = f.rf.n_tile_threads == 1 && f.rf.n_frame_threads == 1;
     #[cfg(all(feature = "asm", target_arch = "x86_64"))]
     let avx2 = crate::cpu::rav1d_get_cpu_flags().contains(crate::cpu::CpuFlags::AVX2);
     for pl in 0..if has_uv { 3 } else { 1 } {
@@ -111,10 +133,10 @@ pub(crate) fn try_avg<BD: BitDepth>(
         if avx2 {
             // SAFETY: dispatch uses the detected CPU and OS flags, subject
             // to the same user mask as the other MC functions.
-            unsafe { avg_avx2::<BD>(d, l, r, w, h) };
+            unsafe { avg_avx2::<BD>(d, l, r, w, h, serial) };
             continue;
         }
-        avg_plane::<BD>(d, l, r, w, h);
+        avg_plane::<BD>(d, l, r, w, h, serial);
     }
     true
 }
@@ -147,22 +169,31 @@ mod tests {
         let a = a.with_offset::<BD>() + 3usize;
         let b = b.with_offset::<BD>() + 1usize;
         let mut expected = Align64([42.into(); STRIDE * H]);
-        let mut actual = expected;
         let mut tmp = [[0; COMPINTER_LEN]; 2];
         prep_rust::<BD>(&mut tmp[0], a, W, H, bd);
         prep_rust::<BD>(&mut tmp[1], b, W, H, bd);
         let dst = Component::wrap_buf::<BD>(&mut expected.0, STRIDE);
         avg_rust::<BD>(dst.with_offset::<BD>() + 4usize, &tmp[0], &tmp[1], W, H, bd);
-        let dst = Component::wrap_buf::<BD>(&mut actual.0, STRIDE);
-        avg_block::<BD, W>(dst.with_offset::<BD>() + 4usize, a, b, H as i32);
-        assert!(actual.0 == expected.0, "width {W}, max {max}");
-        #[cfg(all(feature = "asm", target_arch = "x86_64"))]
-        if is_x86_feature_detected!("avx2") {
-            let mut wide = Align64([42.into(); STRIDE * H]);
-            let dst = Component::wrap_buf::<BD>(&mut wide.0, STRIDE);
-            // SAFETY: AVX2 is available.
-            unsafe { avg_avx2::<BD>(dst.with_offset::<BD>() + 4usize, a, b, W as i32, H as i32) };
-            assert!(wide.0 == expected.0, "AVX2 width {W}, max {max}");
+        for serial in [false, true] {
+            let mut actual = Align64([42.into(); STRIDE * H]);
+            let dst = Component::wrap_buf::<BD>(&mut actual.0, STRIDE);
+            avg_block::<BD, W>(dst.with_offset::<BD>() + 4usize, a, b, H as i32, serial);
+            assert!(
+                actual.0 == expected.0,
+                "width {W}, max {max}, serial {serial}"
+            );
+            #[cfg(all(feature = "asm", target_arch = "x86_64"))]
+            if is_x86_feature_detected!("avx2") {
+                let mut wide = Align64([42.into(); STRIDE * H]);
+                let dst = Component::wrap_buf::<BD>(&mut wide.0, STRIDE);
+                let d = dst.with_offset::<BD>() + 4usize;
+                // SAFETY: AVX2 is available.
+                unsafe { avg_avx2::<BD>(d, a, b, W as i32, H as i32, serial) };
+                assert!(
+                    wide.0 == expected.0,
+                    "AVX2 width {W}, max {max}, serial {serial}"
+                );
+            }
         }
     }
 

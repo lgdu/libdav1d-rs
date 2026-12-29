@@ -274,6 +274,8 @@ fn mask_boundary<const N: usize>(
     let first = adjacent[0];
     if class == 0
         || match len {
+            1 => true,
+            2 => adjacent == [first; 2],
             4 => adjacent == [first; 4],
             8 => adjacent == [first; 8],
             16 => adjacent == [first; 16],
@@ -432,11 +434,42 @@ fn mask_edges_chroma(
     );
 }
 
+// Each cache entry contains two luma and two chroma levels. With
+// subsampling these can come from different tiles. Only take a whole
+// row of entries when no other worker can touch the other pair of bytes.
+#[inline]
+fn write_levels<const PAIR: usize>(
+    cache: &DisjointMut<AlignedVec2<u8>>,
+    serial: bool,
+    start: usize,
+    stride: usize,
+    width: usize,
+    height: usize,
+    levels: [u8; 2],
+) {
+    for y in 0..height {
+        let offset = 4 * (start + y * stride);
+        if serial && width > 1 {
+            let mut row = cache.index_mut((offset.., ..4 * width));
+            for entry in row.chunks_exact_mut(4) {
+                entry[PAIR..PAIR + 2].copy_from_slice(&levels);
+            }
+        } else {
+            for x in 0..width {
+                cache
+                    .index_mut((offset + x * 4 + PAIR.., ..2))
+                    .copy_from_slice(&levels);
+            }
+        }
+    }
+}
+
 // not inline in C, and inlining in Rust doesn't seem to improve performance
 #[inline(never)]
 pub(crate) fn rav1d_create_lf_mask_intra(
     lflvl: &Av1Filter,
     level_cache: &DisjointMut<AlignedVec2<u8>>,
+    serial: bool,
     b4_stride: ptrdiff_t,
     filter_level: &Align16<[[[u8; 2]; 8]; 4]>,
     b: Bxy,
@@ -463,16 +496,15 @@ pub(crate) fn rav1d_create_lf_mask_intra(
     let [y0, y1, u, v] = filter_level.0.map(|a| a[0][0]);
 
     if bw4 != 0 && bh4 != 0 {
-        let mut level_cache_off = by * b4_stride + bx;
-        for _y in 0..bh4 {
-            for x in 0..bw4 {
-                let idx = 4 * (level_cache_off + x);
-                // `0.., ..2` is for Y
-                let lvl = &mut *level_cache.index_mut((idx + 0.., ..2));
-                lvl.copy_from_slice(&[y0, y1]);
-            }
-            level_cache_off += b4_stride;
-        }
+        write_levels::<0>(
+            level_cache,
+            serial,
+            by * b4_stride + bx,
+            b4_stride,
+            bw4,
+            bh4,
+            [y0, y1],
+        );
 
         mask_edges_uniform(&lflvl.filter_y, by4, bx4, bw4, bh4, false, ytx, ay, ly);
     }
@@ -500,16 +532,15 @@ pub(crate) fn rav1d_create_lf_mask_intra(
     let cbx4 = bx4 >> ss_hor;
     let cby4 = by4 >> ss_ver;
 
-    let mut level_cache_off = (by >> ss_ver) * b4_stride + (bx >> ss_hor);
-    for _y in 0..cbh4 {
-        for x in 0..cbw4 {
-            let idx = 4 * (level_cache_off + x);
-            // `2.., ..2` is for UV
-            let lvl = &mut *level_cache.index_mut((idx + 2.., ..2));
-            lvl.copy_from_slice(&[u, v]);
-        }
-        level_cache_off += b4_stride;
-    }
+    write_levels::<2>(
+        level_cache,
+        serial,
+        (by >> ss_ver) * b4_stride + (bx >> ss_hor),
+        b4_stride,
+        cbw4,
+        cbh4,
+        [u, v],
+    );
 
     mask_edges_chroma(
         &lflvl.filter_uv,
@@ -530,6 +561,7 @@ pub(crate) fn rav1d_create_lf_mask_intra(
 pub(crate) fn rav1d_create_lf_mask_inter(
     lflvl: &Av1Filter,
     level_cache: &DisjointMut<AlignedVec2<u8>>,
+    serial: bool,
     b4_stride: ptrdiff_t,
     filter_level: &Align16<[[[u8; 2]; 8]; 4]>,
     r#ref: usize,
@@ -561,16 +593,15 @@ pub(crate) fn rav1d_create_lf_mask_inter(
     let [y0, y1, u, v] = filter_level.0.map(|a| a[r#ref][is_gmv]);
 
     if bw4 != 0 && bh4 != 0 {
-        let mut level_cache_off = by * b4_stride + bx;
-        for _y in 0..bh4 {
-            for x in 0..bw4 {
-                let idx = 4 * (level_cache_off + x);
-                // `0.., ..2` is for Y
-                let lvl = &mut *level_cache.index_mut((idx + 0.., ..2));
-                lvl.copy_from_slice(&[y0, y1]);
-            }
-            level_cache_off += b4_stride;
-        }
+        write_levels::<0>(
+            level_cache,
+            serial,
+            by * b4_stride + bx,
+            b4_stride,
+            bw4,
+            bh4,
+            [y0, y1],
+        );
 
         // No root transform is split. All transform widths and heights
         // are constant, including the clipped block at a frame boundary.
@@ -615,16 +646,15 @@ pub(crate) fn rav1d_create_lf_mask_inter(
     let cbx4 = bx4 >> ss_hor;
     let cby4 = by4 >> ss_ver;
 
-    let mut level_cache_off = (by >> ss_ver) * b4_stride + (bx >> ss_hor);
-    for _y in 0..cbh4 {
-        for x in 0..cbw4 {
-            let idx = 4 * (level_cache_off + x);
-            // `2.., ..2` is for UV
-            let lvl = &mut *level_cache.index_mut((idx + 2.., ..2));
-            lvl.copy_from_slice(&[u, v]);
-        }
-        level_cache_off += b4_stride;
-    }
+    write_levels::<2>(
+        level_cache,
+        serial,
+        (by >> ss_ver) * b4_stride + (bx >> ss_hor),
+        b4_stride,
+        cbw4,
+        cbh4,
+        [u, v],
+    );
 
     mask_edges_chroma(
         &lflvl.filter_uv,
@@ -835,6 +865,29 @@ fn uniform_and_mixed_boundaries_match_individual_bits() {
                         mask_boundary(&masks, &adjacent[..len], start, class, word_bits);
                         assert_eq!(masks.map(|row| row.map(|word| word.get())), expected);
                     }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn level_rows_preserve_the_other_plane_and_padding() {
+    const STRIDE: usize = 36;
+    for serial in [true, false] {
+        for width in 1..=32 {
+            let mut cache = DisjointMut::<AlignedVec2<u8>>::default();
+            cache.resize(4 * STRIDE * 5, 99);
+            write_levels::<0>(&cache, serial, STRIDE + 2, STRIDE, width, 3, [1, 2]);
+            write_levels::<2>(&cache, serial, 1, STRIDE, width, 2, [3, 4]);
+            for y in 0..5 {
+                for x in 0..STRIDE {
+                    let offset = 4 * (y * STRIDE + x);
+                    let luma = (1..4).contains(&y) && (2..width + 2).contains(&x);
+                    let uv = y < 2 && (1..width + 1).contains(&x);
+                    let pair = cache.index((offset.., ..4));
+                    assert_eq!(pair[..2], if luma { [1, 2] } else { [99; 2] });
+                    assert_eq!(pair[2..], if uv { [3, 4] } else { [99; 2] });
                 }
             }
         }

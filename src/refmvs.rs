@@ -460,224 +460,237 @@ pub struct Rav1dRefmvsDSPContext {
     pub splat_mv: splat_mv::Fn,
 }
 
-fn add_spatial_candidate(
-    mvstack: &mut [RefMvsCandidate],
+// Keep the common single-reference lookup in the edge scan. Matching a
+// compound block needs two global substitutions and a full pair comparison.
+#[inline(never)]
+fn add_spatial_pair(
+    mvstack: &mut [RefMvsCandidate; 8],
     cnt: &mut usize,
     weight: i32,
-    b: RefMvsBlock,
-    r#ref: RefMvsRefPair,
+    b: &RefMvsBlock,
+    gmv: &[Mv; 2],
+) {
+    let mut pair = b.mv;
+    if b.mf & 1 != 0 {
+        for n in 0..2 {
+            if gmv[n] != Mv::INVALID {
+                pair.mv[n] = gmv[n];
+            }
+        }
+    }
+    for cand in &mut mvstack[..*cnt] {
+        if cand.mv == pair {
+            cand.weight += weight;
+            return;
+        }
+    }
+    if *cnt < mvstack.len() {
+        mvstack[*cnt] = RefMvsCandidate { mv: pair, weight };
+        *cnt += 1;
+    }
+}
+
+#[inline(always)]
+fn add_spatial_candidate(
+    mvstack: &mut [RefMvsCandidate; 8],
+    cnt: &mut usize,
+    weight: i32,
+    b: &RefMvsBlock,
+    refs: RefMvsRefPair,
     gmv: &[Mv; 2],
     have_newmv_match: &mut i32,
     have_refmv_match: &mut i32,
 ) {
     if b.mv.mv[0].is_invalid() {
-        // intra block, no intrabc
+        // Intra block without intrabc.
+        return;
+    }
+    if refs.r#ref[1] != -1 {
+        if b.r#ref == refs {
+            *have_refmv_match = 1;
+            *have_newmv_match |= b.mf as i32 >> 1;
+            add_spatial_pair(mvstack, cnt, weight, b, gmv);
+        }
         return;
     }
 
-    let mf_odd = b.mf & 1 != 0;
-    if r#ref.r#ref[1] == -1 {
-        for n in 0..2 {
-            if b.r#ref.r#ref[n] == r#ref.r#ref[0] {
-                let cand_mv = if mf_odd && gmv[0] != Mv::INVALID {
-                    gmv[0]
-                } else {
-                    b.mv.mv[n]
-                };
+    // Prefer the first reference if both match, as in dav1d.
+    let mv = if b.r#ref.r#ref[0] == refs.r#ref[0] {
+        b.mv.mv[0]
+    } else if b.r#ref.r#ref[1] == refs.r#ref[0] {
+        b.mv.mv[1]
+    } else {
+        return;
+    };
+    let mv = if b.mf & 1 != 0 && gmv[0] != Mv::INVALID {
+        gmv[0]
+    } else {
+        mv
+    };
 
-                *have_refmv_match = 1;
-                *have_newmv_match |= b.mf as i32 >> 1;
-
-                let last = *cnt;
-                for cand in &mut mvstack[..last] {
-                    if cand.mv.mv[0] == cand_mv {
-                        cand.weight += weight;
-                        return;
-                    }
-                }
-
-                if last < 8 {
-                    let cand = &mut mvstack[last];
-                    cand.mv.mv[0] = cand_mv;
-                    cand.weight = weight;
-                    *cnt = last + 1;
-                }
-                return;
-            }
+    // Match flags also count when a full stack cannot accept a new entry.
+    *have_refmv_match = 1;
+    *have_newmv_match |= b.mf as i32 >> 1;
+    for cand in &mut mvstack[..*cnt] {
+        if cand.mv.mv[0] == mv {
+            cand.weight += weight;
+            return;
         }
-    } else if b.r#ref == r#ref {
-        let cand_mv = RefMvsMvPair {
-            mv: [
-                if mf_odd && gmv[0] != Mv::INVALID {
-                    gmv[0]
-                } else {
-                    b.mv.mv[0]
-                },
-                if mf_odd && gmv[1] != Mv::INVALID {
-                    gmv[1]
-                } else {
-                    b.mv.mv[1]
-                },
-            ],
+    }
+    if *cnt < mvstack.len() {
+        mvstack[*cnt].mv.mv[0] = mv;
+        mvstack[*cnt].weight = weight;
+        *cnt += 1;
+    }
+}
+
+// AXIS selects the dimension along the edge (0 for top, 1 for left).
+// Specialize the stride and pass each neighbor by reference so the common
+// one-block scan need not copy a 12-byte record to the stack.
+#[inline(always)]
+fn scan_edge<const AXIS: usize>(
+    mvstack: &mut [RefMvsCandidate; 8],
+    cnt: &mut usize,
+    refs: RefMvsRefPair,
+    gmv: &[Mv; 2],
+    r: &DisjointMut<AlignedVec64<RefMvsBlock>>,
+    index: impl Fn(usize) -> usize,
+    extent: i32,
+    limit: i32,
+    max_depth: i32,
+    step: i32,
+    have_newmv_match: &mut i32,
+    have_refmv_match: &mut i32,
+) -> u32 {
+    let mut pos = 0;
+    let mut depth = 1;
+    loop {
+        let neighbor = r.index(index(pos as usize));
+        let span = if extent == 1 || (extent <= step && max_depth == 1) {
+            // A 4px edge always visits one cell, weighted by the scan step.
+            // The final secondary scan can also skip the dimensions lookup
+            // when the entire edge fits in one step.
+            step
+        } else {
+            let dim = neighbor.bs.dimensions();
+            let along = dim[AXIS] as i32;
+            if along >= extent {
+                // Only the first neighbor can span the full edge. Its depth
+                // counts toward subsequent 8x8 scans.
+                assert!(pos == 0);
+                depth = (dim[1 - AXIS] as i32 >> 1).min(max_depth).max(1);
+                extent.max(step)
+            } else {
+                along.max(step)
+            }
         };
-
-        *have_refmv_match = 1;
-        *have_newmv_match |= b.mf as i32 >> 1;
-
-        let last = *cnt;
-        for cand in &mut mvstack[..last] {
-            if cand.mv == cand_mv {
-                cand.weight += weight;
-                return;
-            }
-        }
-
-        if last < 8 {
-            let cand = &mut mvstack[last];
-            cand.mv = cand_mv;
-            cand.weight = weight;
-            *cnt = last + 1;
+        add_spatial_candidate(
+            mvstack,
+            cnt,
+            span * (2 * depth),
+            &neighbor,
+            refs,
+            gmv,
+            have_newmv_match,
+            have_refmv_match,
+        );
+        pos += span;
+        if pos >= limit {
+            return depth as u32;
         }
     }
 }
 
-fn scan_row(
-    mvstack: &mut [RefMvsCandidate],
-    cnt: &mut usize,
-    r#ref: RefMvsRefPair,
-    gmv: &[Mv; 2],
-    r: &DisjointMut<AlignedVec64<RefMvsBlock>>,
-    b_offset: usize,
-    bw4: i32,
-    w4: i32,
-    max_rows: i32,
-    step: i32,
-    have_newmv_match: &mut i32,
-    have_refmv_match: &mut i32,
-) -> i32 {
-    let mut cand_b = *r.index(b_offset);
-    let first_cand_bs = cand_b.bs;
-    let first_cand_b_dim = first_cand_bs.dimensions();
-    let mut cand_bw4 = first_cand_b_dim[0] as i32;
-    let mut len = cmp::max(step, cmp::min(bw4, cand_bw4));
-
-    if bw4 <= cand_bw4 {
-        // FIXME weight can be higher for odd blocks (bx4 & 1), but then the
-        // position of the first block has to be odd already, i.e. not just
-        // for row_offset=-3/-5
-        // FIXME why can this not be cand_bw4?
-        let weight = if bw4 == 1 {
-            2
-        } else {
-            cmp::max(2, cmp::min(2 * max_rows, first_cand_b_dim[1] as i32))
-        };
-        add_spatial_candidate(
-            mvstack,
-            cnt,
-            len * weight,
-            cand_b,
-            r#ref,
-            gmv,
-            have_newmv_match,
-            have_refmv_match,
-        );
-        return weight >> 1;
-    }
-
-    let mut x = 0;
-    loop {
-        // FIXME if we overhang above, we could fill a bitmask so we don't have
-        // to repeat the add_spatial_candidate() for the next row, but just increase
-        // the weight here
-        add_spatial_candidate(
-            mvstack,
-            cnt,
-            len * 2,
-            cand_b,
-            r#ref,
-            gmv,
-            have_newmv_match,
-            have_refmv_match,
-        );
-        x += len;
-        if x >= w4 {
-            return 1;
+// Most short edges contribute at most two unique motion vectors. Preserve
+// scan order on ties, and keep nearest and secondary groups independent.
+#[inline]
+fn sort_candidates(group: &mut [RefMvsCandidate]) {
+    match group {
+        [] | [_] => {}
+        [a, b] => {
+            if a.weight < b.weight {
+                mem::swap(a, b);
+            }
         }
-        cand_b = *r.index(b_offset + x as usize);
-        cand_bw4 = cand_b.bs.dimensions()[0] as i32;
-        assert!(cand_bw4 < bw4);
-        len = cmp::max(step, cand_bw4);
+        _ => group.sort_by_key(|cand| -cand.weight),
     }
 }
 
-fn scan_col(
-    mvstack: &mut [RefMvsCandidate],
-    cnt: &mut usize,
-    r#ref: RefMvsRefPair,
-    gmv: &[Mv; 2],
-    r: &DisjointMut<AlignedVec64<RefMvsBlock>>,
-    b: &[usize],
-    bh4: i32,
-    h4: i32,
-    bx4: i32,
-    max_cols: i32,
-    step: i32,
-    have_newmv_match: &mut i32,
-    have_refmv_match: &mut i32,
-) -> i32 {
-    let mut cand_b = *r.index(b[0] + bx4 as usize);
-    let first_cand_bs = cand_b.bs;
-    let first_cand_b_dim = first_cand_bs.dimensions();
-    let mut cand_bh4 = first_cand_b_dim[1] as i32;
-    let mut len = cmp::max(step, cmp::min(bh4, cand_bh4));
-
-    if bh4 <= cand_bh4 {
-        // FIXME weight can be higher for odd blocks (by4 & 1), but then the
-        // position of the first block has to be odd already, i.e. not just
-        // for col_offset=-3/-5
-        // FIXME why can this not be cand_bh4?
-        let weight = if bh4 == 1 {
-            2
-        } else {
-            cmp::max(2, cmp::min(2 * max_cols, first_cand_b_dim[0] as i32))
-        };
-        add_spatial_candidate(
-            mvstack,
-            cnt,
-            len * weight,
-            cand_b,
-            r#ref,
-            gmv,
-            have_newmv_match,
-            have_refmv_match,
+#[test]
+fn spatial_edges_preserve_step_weight_and_coverage() {
+    let mv = Mv { y: 7, x: -4 };
+    let mut rf = RefMvsFrame::default();
+    rf.r.resize(
+        8,
+        RefMvsBlock {
+            bs: BlockSize::Bs8x16,
+            r#ref: [3, 1].into(),
+            mv: RefMvsMvPair { mv: [Mv::ZERO, mv] },
+            mf: 2,
+        },
+    );
+    // (extent, visible limit, maximum depth, step, covered depth, weight)
+    for (extent, limit, max_depth, step, covered, weight) in [
+        (1, 1, 3, 1, 1, 2),
+        (1, 1, 2, 2, 1, 4),
+        (2, 2, 3, 1, 2, 8),
+        (2, 2, 1, 2, 1, 4),
+        (8, 5, 3, 2, 1, 12),
+    ] {
+        let mut stack = [RefMvsCandidate::default(); 8];
+        let (mut count, mut newmv, mut matched) = (0, 0, 0);
+        let depth = scan_edge::<0>(
+            &mut stack,
+            &mut count,
+            [1, -1].into(),
+            &[Mv::INVALID; 2],
+            &rf.r,
+            |x| x,
+            extent,
+            limit,
+            max_depth,
+            step,
+            &mut newmv,
+            &mut matched,
         );
-        return weight >> 1;
+        assert_eq!((depth, count, newmv, matched), (covered, 1, 1, 1));
+        assert_eq!(stack[0].weight, weight);
+        assert!(stack[0].mv.mv[0] == mv);
     }
+}
 
-    let mut y = 0;
-    loop {
-        // FIXME if we overhang above, we could fill a bitmask so we don't have
-        // to repeat the add_spatial_candidate() for the next row, but just increase
-        // the weight here
+#[test]
+fn spatial_pair_substitutes_global_motion_and_keeps_stable_ties() {
+    let gmv = Mv { y: 6, x: -2 };
+    let refs = [1, 2].into();
+    let mut block = RefMvsBlock {
+        bs: BlockSize::Bs8x8,
+        r#ref: refs,
+        mv: RefMvsMvPair::default(),
+        mf: 1,
+    };
+    let mut stack = [RefMvsCandidate::default(); 8];
+    let (mut count, mut newmv, mut matched) = (0, 0, 0);
+    for y in [1, 2, 1, 2] {
+        block.mv.mv[1].y = y;
         add_spatial_candidate(
-            mvstack,
-            cnt,
-            len * 2,
-            cand_b,
-            r#ref,
-            gmv,
-            have_newmv_match,
-            have_refmv_match,
+            &mut stack,
+            &mut count,
+            4,
+            &block,
+            refs,
+            &[gmv, Mv::INVALID],
+            &mut newmv,
+            &mut matched,
         );
-        y += len;
-        if y >= h4 {
-            return 1;
-        }
-        cand_b = *r.index(b[y as usize] + bx4 as usize);
-        cand_bh4 = cand_b.bs.dimensions()[1] as i32;
-        assert!(cand_bh4 < bh4);
-        len = cmp::max(step, cand_bh4);
     }
+    assert_eq!((count, newmv, matched), (2, 0, 1));
+    sort_candidates(&mut stack[..count]);
+    assert!(stack[0].mv.mv[0] == gmv);
+    assert_eq!((stack[0].weight, stack[0].mv.mv[1].y), (8, 1));
+    stack[1].weight += 2;
+    sort_candidates(&mut stack[..count]);
+    assert_eq!((stack[0].weight, stack[0].mv.mv[1].y), (10, 2));
 }
 
 #[inline]
@@ -953,6 +966,334 @@ fn add_single_extended_candidate(
     }
 }
 
+struct CandidateSearch<'a> {
+    rt: &'a RefmvsTile,
+    rf: &'a RefMvsFrame,
+    frame_hdr: &'a Rav1dFrameHeader,
+    refs: RefMvsRefPair,
+    bs: BlockSize,
+    edge_flags: EdgeFlags,
+    by4: i32,
+    bx4: i32,
+    top: Option<usize>,
+    left: Option<&'a [usize]>,
+    gmv: [Mv; 2],
+    tgmv: [Mv; 2],
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct SearchMatches {
+    nearest_cnt: usize,
+    nearest_match: i32,
+    ref_match_count: i32,
+    have_newmv: i32,
+    globalmv_ctx: i32,
+}
+
+impl CandidateSearch<'_> {
+    #[inline]
+    fn find(&self, mvstack: &mut [RefMvsCandidate; 8], cnt: &mut usize) -> SearchMatches {
+        match (self.refs.r#ref[1], self.rf.use_ref_frame_mvs, self.bs) {
+            (-1, 0, BlockSize::Bs4x4) => self.collect::<1>(mvstack, cnt),
+            (-1, 0, BlockSize::Bs8x8) => self.collect::<2>(mvstack, cnt),
+            _ => self.collect::<0>(mvstack, cnt),
+        }
+    }
+
+    // SIDE is measured in 4x4 cells. Zero selects the general search.
+    // Specialize just the scan: sorting, extended candidates and clipping
+    // stay in one shared copy in rav1d_refmvs_find.
+    #[inline(never)]
+    fn collect<const SIDE: i32>(
+        &self,
+        mvstack: &mut [RefMvsCandidate; 8],
+        cnt: &mut usize,
+    ) -> SearchMatches {
+        let Self {
+            rt,
+            rf,
+            frame_hdr,
+            refs,
+            bs,
+            edge_flags,
+            by4,
+            bx4,
+            gmv,
+            tgmv,
+            ..
+        } = *self;
+        let (bw4, bh4, r#ref) = if SIDE == 0 {
+            let dim = bs.dimensions();
+            (dim[0] as i32, dim[1] as i32, refs)
+        } else {
+            debug_assert!(SIDE == 1 || SIDE == 2);
+            debug_assert_eq!(refs.r#ref[1], -1);
+            debug_assert_eq!(rf.use_ref_frame_mvs, 0);
+            (SIDE, SIDE, [refs.r#ref[0], -1].into())
+        };
+        let w4 = bw4.min(16).min(rt.tile_col.end - bx4);
+        let h4 = bh4.min(16).min(rt.tile_row.end - by4);
+        *cnt = 0;
+        // top
+        let mut have_newmv = 0;
+        let mut have_col_mvs = 0;
+        let mut have_row_mvs = 0;
+        let max_rows;
+        let n_rows;
+        if let Some(b_top) = self.top {
+            max_rows = cmp::min(by4 - rt.tile_row.start + 1 >> 1, 2 + (bh4 > 1) as i32) as u32;
+            n_rows = scan_edge::<0>(
+                mvstack,
+                cnt,
+                r#ref,
+                &gmv,
+                &rf.r,
+                |x| b_top + x,
+                bw4,
+                w4,
+                max_rows as i32,
+                if bw4 >= 16 { 4 } else { 1 },
+                &mut have_newmv,
+                &mut have_row_mvs,
+            );
+        } else {
+            max_rows = 0;
+            n_rows = !0;
+        }
+
+        // left
+        let max_cols;
+        let n_cols;
+        if let Some(b_left) = self.left {
+            max_cols = cmp::min(bx4 - rt.tile_col.start + 1 >> 1, 2 + (bw4 > 1) as i32) as u32;
+            n_cols = scan_edge::<1>(
+                mvstack,
+                cnt,
+                r#ref,
+                &gmv,
+                &rf.r,
+                |y| b_left[y] + (bx4 - 1) as usize,
+                bh4,
+                h4,
+                max_cols as i32,
+                if bh4 >= 16 { 4 } else { 1 },
+                &mut have_newmv,
+                &mut have_col_mvs,
+            );
+        } else {
+            max_cols = 0;
+            n_cols = !0;
+        }
+
+        // top/right
+        if let Some(b_top) = self.top.filter(|_| {
+            edge_flags.contains(EdgeFlags::I444_TOP_HAS_RIGHT)
+                && cmp::max(bw4, bh4) <= 16
+                && bw4 + bx4 < rt.tile_col.end
+        }) {
+            add_spatial_candidate(
+                mvstack,
+                cnt,
+                4,
+                &rf.r.index(b_top + bw4 as usize),
+                r#ref,
+                &gmv,
+                &mut have_newmv,
+                &mut have_row_mvs,
+            );
+        }
+
+        let nearest_match = have_col_mvs + have_row_mvs;
+        let nearest_cnt = *cnt;
+        for cand in &mut mvstack[..nearest_cnt] {
+            cand.weight += 640;
+        }
+
+        // temporal
+        let mut globalmv_ctx = frame_hdr.use_ref_frame_mvs as i32;
+        if SIDE == 0 && rf.use_ref_frame_mvs != 0 {
+            let stride = rf.rp_stride as usize;
+            let by8 = by4 >> 1;
+            let bx8 = bx4 >> 1;
+            let rbi = rt.rp_proj + (by8 as usize & 15) * stride + bx8 as usize;
+            let step_h = if bw4 >= 16 { 2 } else { 1 };
+            let step_v = if bh4 >= 16 { 2 } else { 1 };
+            let w8 = cmp::min(w4 + 1 >> 1, 8) as usize;
+            let h8 = cmp::min(h4 + 1 >> 1, 8) as usize;
+            for y in (0..h8).step_by(step_v) {
+                let row = rf.rp_proj.index((rbi + y * stride.., ..w8));
+                scan_temporal_row(&row, step_h, |x, rb, weight| {
+                    add_temporal_candidate(
+                        rf,
+                        mvstack,
+                        cnt,
+                        rb,
+                        weight,
+                        r#ref,
+                        if x | y == 0 {
+                            Some((&mut globalmv_ctx, &tgmv))
+                        } else {
+                            None
+                        },
+                        frame_hdr,
+                    );
+                });
+            }
+            if cmp::min(bw4, bh4) >= 2 && cmp::max(bw4, bh4) < 16 {
+                let bh8 = bh4 >> 1;
+                let bw8 = bw4 >> 1;
+                let rbi = rbi + bh8 as usize * stride;
+                let has_bottom = by8 + bh8 < cmp::min(rt.tile_row.end >> 1, (by8 & !7) + 8);
+                if has_bottom && bx8 - 1 >= cmp::max(rt.tile_col.start >> 1, bx8 & !7) {
+                    let rb = *rf.rp_proj.index(rbi - 1);
+                    add_temporal_candidate(rf, mvstack, cnt, rb, 2, r#ref, None, frame_hdr);
+                }
+                if bx8 + bw8 < cmp::min(rt.tile_col.end >> 1, (bx8 & !7) + 8) {
+                    if has_bottom {
+                        let rb = *rf.rp_proj.index(rbi + bw8 as usize);
+                        add_temporal_candidate(rf, mvstack, cnt, rb, 2, r#ref, None, frame_hdr);
+                    }
+                    if (by8 + bh8 - 1) < cmp::min(rt.tile_row.end >> 1, (by8 & !7) + 8) {
+                        let rb = *rf.rp_proj.index(rbi + bw8 as usize - stride);
+                        add_temporal_candidate(rf, mvstack, cnt, rb, 2, r#ref, None, frame_hdr);
+                    }
+                }
+            }
+        }
+        assert!(*cnt <= 8);
+
+        // top/left (which, confusingly, is part of "secondary" references)
+        let mut have_dummy_newmv_match = 0;
+        if let (Some(b_top), Some(_)) = (self.top, self.left) {
+            add_spatial_candidate(
+                mvstack,
+                cnt,
+                4,
+                &rf.r.index(b_top - 1),
+                r#ref,
+                &gmv,
+                &mut have_dummy_newmv_match,
+                &mut have_row_mvs,
+            );
+        }
+
+        // "secondary" (non-direct neighbour) top & left edges
+        // what is different about secondary is that everything is now in 8x8 resolution
+        let mut n_rows = n_rows;
+        let mut n_cols = n_cols;
+        // Both max_rows and max_cols are at most two for a 4x4 block.
+        let last = if SIDE == 1 { 2 } else { 3 };
+        for n in 2..=last {
+            if n > n_rows && n <= max_rows {
+                let ri =
+                    rt.r[(((by4 & 31) - 2 * n as i32 + 1 | 1) + 5) as usize] + (bx4 as usize | 1);
+                n_rows += scan_edge::<0>(
+                    mvstack,
+                    cnt,
+                    r#ref,
+                    &gmv,
+                    &rf.r,
+                    |x| ri + x,
+                    bw4,
+                    w4,
+                    (1 + max_rows - n) as _,
+                    if bw4 >= 16 { 4 } else { 2 },
+                    &mut have_dummy_newmv_match,
+                    &mut have_row_mvs,
+                );
+            }
+            if n > n_cols && n <= max_cols {
+                let rows = &rt.r[(by4 as usize & 31 | 1) + 5..];
+                let col = (bx4 - n as i32 * 2 + 1 | 1) as usize;
+                n_cols += scan_edge::<1>(
+                    mvstack,
+                    cnt,
+                    r#ref,
+                    &gmv,
+                    &rf.r,
+                    |y| rows[y] + col,
+                    bh4,
+                    h4,
+                    (1 + max_cols - n) as _,
+                    if bh4 >= 16 { 4 } else { 2 },
+                    &mut have_dummy_newmv_match,
+                    &mut have_col_mvs,
+                );
+            }
+        }
+        assert!(*cnt <= 8);
+
+        let ref_match_count = have_col_mvs + have_row_mvs;
+
+        SearchMatches {
+            nearest_cnt,
+            nearest_match,
+            ref_match_count,
+            have_newmv,
+            globalmv_ctx,
+        }
+    }
+}
+
+#[test]
+fn small_single_reference_scans_match_generic() {
+    let mut rt = RefmvsTile::default();
+    rt.tile_col.end = 16;
+    rt.tile_row.end = 16;
+    for (i, offset) in rt.r.iter_mut().enumerate() {
+        *offset = i * 16;
+    }
+    let mut rf = RefMvsFrame::default();
+    rf.r.resize(
+        rt.r.len() * 16,
+        RefMvsBlock {
+            bs: BlockSize::Bs4x4,
+            mv: RefMvsMvPair::default(),
+            r#ref: [1, -1].into(),
+            mf: 0,
+        },
+    );
+    // Keep the header flag independent of the actual temporal search.
+    let mut header = Rav1dFrameHeader::default();
+    header.use_ref_frame_mvs = 1;
+    for neighbor in [BlockSize::Bs4x4, BlockSize::Bs8x16, BlockSize::Bs16x8] {
+        for (i, cell) in rf.r.get_mut().iter_mut().enumerate() {
+            cell.bs = neighbor;
+            cell.mv.mv[0].x = (i % 5) as i16;
+            cell.mf = (i % 3) as u8;
+        }
+        for bs in [BlockSize::Bs4x4, BlockSize::Bs8x8] {
+            for (bx4, by4) in [(0, 0), (0, 6), (6, 0), (6, 6), (14, 14), (15, 15)] {
+                let search = CandidateSearch {
+                    rt: &rt,
+                    rf: &rf,
+                    frame_hdr: &header,
+                    refs: [1, -1].into(),
+                    bs,
+                    edge_flags: EdgeFlags::I444_TOP_HAS_RIGHT,
+                    bx4,
+                    by4,
+                    top: (by4 > 0).then(|| rt.r[by4 as usize + 4] + bx4 as usize),
+                    left: (bx4 > 0).then(|| &rt.r[by4 as usize + 5..]),
+                    gmv: [Mv::INVALID; 2],
+                    tgmv: [Mv::ZERO; 2],
+                };
+                let mut expected = [RefMvsCandidate::default(); 8];
+                let mut actual = expected;
+                let (mut n, mut m) = (0, 0);
+                let generic = search.collect::<0>(&mut expected, &mut n);
+                let specialized = search.find(&mut actual, &mut m);
+                assert_eq!(generic, specialized);
+                assert_eq!(n, m);
+                for (a, b) in actual.iter().zip(expected) {
+                    assert!(a.mv == b.mv);
+                    assert_eq!(a.weight, b.weight);
+                }
+            }
+        }
+    }
+}
+
 /// refmvs_frame allocates memory for one sbrow (32 blocks high, whole frame
 /// wide) of 4x4-resolution refmvs_block entries for spatial MV referencing.
 /// mvrefs_tile[] keeps a list of 35 (32 + 3 above) pointers into this memory,
@@ -990,7 +1331,6 @@ pub(crate) fn rav1d_refmvs_find(
     let mut gmv = [Mv::INVALID, Mv::ZERO];
     let mut tgmv = [Mv::ZERO; 2];
 
-    *cnt = 0;
     assert!(
         r#ref.r#ref[0] >= 0 && r#ref.r#ref[0] <= 8 && r#ref.r#ref[1] >= -1 && r#ref.r#ref[1] <= 8
     );
@@ -1010,199 +1350,29 @@ pub(crate) fn rav1d_refmvs_find(
         }
     }
 
-    // top
-    let mut have_newmv = 0;
-    let mut have_col_mvs = 0;
-    let mut have_row_mvs = 0;
-    let max_rows;
-    let n_rows;
-    let b_top;
-    if by4 > rt.tile_row.start {
-        max_rows = cmp::min(by4 - rt.tile_row.start + 1 >> 1, 2 + (bh4 > 1) as i32) as u32;
-        b_top = rt.r[(by4 as usize & 31) + 5 - 1] + bx4 as usize;
-        n_rows = scan_row(
-            mvstack,
-            cnt,
-            r#ref,
-            &gmv,
-            &rf.r,
-            b_top,
-            bw4,
-            w4,
-            max_rows as i32,
-            if bw4 >= 16 { 4 } else { 1 },
-            &mut have_newmv,
-            &mut have_row_mvs,
-        ) as u32;
-    } else {
-        max_rows = 0;
-        n_rows = !0;
-        b_top = Default::default(); // Never actually used
-    }
-
-    // left
-    let max_cols;
-    let n_cols;
-    let b_left;
-    if bx4 > rt.tile_col.start {
-        max_cols = cmp::min(bx4 - rt.tile_col.start + 1 >> 1, 2 + (bw4 > 1) as i32) as u32;
-        b_left = &rt.r[(by4 as usize & 31) + 5..];
-        n_cols = scan_col(
-            mvstack,
-            cnt,
-            r#ref,
-            &gmv,
-            &rf.r,
-            b_left,
-            bh4,
-            h4,
-            bx4 - 1,
-            max_cols as i32,
-            if bh4 >= 16 { 4 } else { 1 },
-            &mut have_newmv,
-            &mut have_col_mvs,
-        ) as u32;
-    } else {
-        max_cols = 0;
-        n_cols = !0;
-        b_left = Default::default(); // Never actually used
-    }
-
-    // top/right
-    if n_rows != !0
-        && edge_flags.contains(EdgeFlags::I444_TOP_HAS_RIGHT)
-        && cmp::max(bw4, bh4) <= 16
-        && bw4 + bx4 < rt.tile_col.end
-    {
-        add_spatial_candidate(
-            mvstack,
-            cnt,
-            4,
-            *rf.r.index(b_top + bw4 as usize),
-            r#ref,
-            &gmv,
-            &mut have_newmv,
-            &mut have_row_mvs,
-        );
-    }
-
-    let nearest_match = have_col_mvs + have_row_mvs;
-    let nearest_cnt = *cnt;
-    for cand in &mut mvstack[..nearest_cnt] {
-        cand.weight += 640;
-    }
-
-    // temporal
-    let mut globalmv_ctx = frame_hdr.use_ref_frame_mvs as i32;
-    if rf.use_ref_frame_mvs != 0 {
-        let stride = rf.rp_stride as usize;
-        let by8 = by4 >> 1;
-        let bx8 = bx4 >> 1;
-        let rbi = rt.rp_proj + (by8 as usize & 15) * stride + bx8 as usize;
-        let step_h = if bw4 >= 16 { 2 } else { 1 };
-        let step_v = if bh4 >= 16 { 2 } else { 1 };
-        let w8 = cmp::min(w4 + 1 >> 1, 8) as usize;
-        let h8 = cmp::min(h4 + 1 >> 1, 8) as usize;
-        for y in (0..h8).step_by(step_v) {
-            let row = rf.rp_proj.index((rbi + y * stride.., ..w8));
-            scan_temporal_row(&row, step_h, |x, rb, weight| {
-                add_temporal_candidate(
-                    rf,
-                    mvstack,
-                    cnt,
-                    rb,
-                    weight,
-                    r#ref,
-                    if x | y == 0 {
-                        Some((&mut globalmv_ctx, &tgmv))
-                    } else {
-                        None
-                    },
-                    frame_hdr,
-                );
-            });
-        }
-        if cmp::min(bw4, bh4) >= 2 && cmp::max(bw4, bh4) < 16 {
-            let bh8 = bh4 >> 1;
-            let bw8 = bw4 >> 1;
-            let rbi = rbi + bh8 as usize * stride;
-            let has_bottom = by8 + bh8 < cmp::min(rt.tile_row.end >> 1, (by8 & !7) + 8);
-            if has_bottom && bx8 - 1 >= cmp::max(rt.tile_col.start >> 1, bx8 & !7) {
-                let rb = *rf.rp_proj.index(rbi - 1);
-                add_temporal_candidate(rf, mvstack, cnt, rb, 2, r#ref, None, frame_hdr);
-            }
-            if bx8 + bw8 < cmp::min(rt.tile_col.end >> 1, (bx8 & !7) + 8) {
-                if has_bottom {
-                    let rb = *rf.rp_proj.index(rbi + bw8 as usize);
-                    add_temporal_candidate(rf, mvstack, cnt, rb, 2, r#ref, None, frame_hdr);
-                }
-                if (by8 + bh8 - 1) < cmp::min(rt.tile_row.end >> 1, (by8 & !7) + 8) {
-                    let rb = *rf.rp_proj.index(rbi + bw8 as usize - stride);
-                    add_temporal_candidate(rf, mvstack, cnt, rb, 2, r#ref, None, frame_hdr);
-                }
-            }
-        }
-    }
-    assert!(*cnt <= 8);
-
-    // top/left (which, confusingly, is part of "secondary" references)
-    let mut have_dummy_newmv_match = 0;
-    if n_rows | n_cols != !0 {
-        add_spatial_candidate(
-            mvstack,
-            cnt,
-            4,
-            *rf.r.index(b_top - 1),
-            r#ref,
-            &gmv,
-            &mut have_dummy_newmv_match,
-            &mut have_row_mvs,
-        );
-    }
-
-    // "secondary" (non-direct neighbour) top & left edges
-    // what is different about secondary is that everything is now in 8x8 resolution
-    let mut n_rows = n_rows;
-    let mut n_cols = n_cols;
-    for n in 2..=3 {
-        if n > n_rows && n <= max_rows {
-            let ri = rt.r[(((by4 & 31) - 2 * n as i32 + 1 | 1) + 5) as usize] + (bx4 as usize | 1);
-            n_rows = n_rows.wrapping_add(scan_row(
-                mvstack,
-                cnt,
-                r#ref,
-                &gmv,
-                &rf.r,
-                ri,
-                bw4,
-                w4,
-                (1 + max_rows - n) as _,
-                if bw4 >= 16 { 4 } else { 2 },
-                &mut have_dummy_newmv_match,
-                &mut have_row_mvs,
-            ) as u32);
-        }
-        if n > n_cols && n <= max_cols {
-            n_cols = n_cols.wrapping_add(scan_col(
-                mvstack,
-                cnt,
-                r#ref,
-                &gmv,
-                &rf.r,
-                &rt.r[(by4 as usize & 31 | 1) + 5..],
-                bh4,
-                h4,
-                bx4 - n as i32 * 2 + 1 | 1,
-                (1 + max_cols - n) as _,
-                if bh4 >= 16 { 4 } else { 2 },
-                &mut have_dummy_newmv_match,
-                &mut have_col_mvs,
-            ) as u32);
-        }
-    }
-    assert!(*cnt <= 8);
-
-    let ref_match_count = have_col_mvs + have_row_mvs;
+    let top = (by4 > rt.tile_row.start).then(|| rt.r[(by4 as usize & 31) + 4] + bx4 as usize);
+    let left = (bx4 > rt.tile_col.start).then(|| &rt.r[(by4 as usize & 31) + 5..]);
+    let search = CandidateSearch {
+        rt,
+        rf,
+        frame_hdr,
+        refs: r#ref,
+        bs,
+        edge_flags,
+        by4,
+        bx4,
+        top,
+        left,
+        gmv,
+        tgmv,
+    };
+    let SearchMatches {
+        nearest_cnt,
+        nearest_match,
+        ref_match_count,
+        have_newmv,
+        globalmv_ctx,
+    } = search.find(mvstack, cnt);
 
     // context build-up
     let (refmv_ctx, newmv_ctx) = match nearest_match {
@@ -1212,11 +1382,8 @@ pub(crate) fn rav1d_refmvs_find(
         _ => (0, 0),
     };
 
-    // sorting (nearest, then "secondary")
-    // Previously used bubble sort; now we use Rust's stable sort,
-    // which for small slices is insertion sort.
-    mvstack[..nearest_cnt].sort_by_key(|cand| -cand.weight);
-    mvstack[nearest_cnt..*cnt].sort_by_key(|cand| -cand.weight);
+    sort_candidates(&mut mvstack[..nearest_cnt]);
+    sort_candidates(&mut mvstack[nearest_cnt..*cnt]);
 
     if r#ref.r#ref[1] > 0 {
         if *cnt < 2 {
@@ -1228,7 +1395,7 @@ pub(crate) fn rav1d_refmvs_find(
             let mut same_count = [0; 4];
 
             // non-self references in top
-            if n_rows != !0 {
+            if let Some(b_top) = top {
                 let mut x = 0;
                 while x < sz4 {
                     let cand_b = *rf.r.index(b_top + x as usize);
@@ -1246,7 +1413,7 @@ pub(crate) fn rav1d_refmvs_find(
             }
 
             // non-self references in left
-            if n_cols != !0 {
+            if let Some(b_left) = left {
                 let mut y = 0;
                 while y < sz4 {
                     let cand_b = *rf.r.index(b_left[y as usize] + bx4 as usize - 1);
@@ -1336,7 +1503,7 @@ pub(crate) fn rav1d_refmvs_find(
         let sz4 = cmp::min(w4, h4);
 
         // non-self references in top
-        if n_rows != !0 {
+        if let Some(b_top) = top {
             let mut x = 0;
             while x < sz4 && *cnt < 2 {
                 let cand_b = *rf.r.index(b_top + x as usize);
@@ -1346,7 +1513,7 @@ pub(crate) fn rav1d_refmvs_find(
         }
 
         // non-self references in left
-        if n_cols != !0 {
+        if let Some(b_left) = left {
             let mut y = 0;
             while y < sz4 && *cnt < 2 {
                 let cand_b = *rf.r.index(b_left[y as usize] + bx4 as usize - 1);

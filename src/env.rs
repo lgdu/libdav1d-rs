@@ -1,5 +1,4 @@
 use std::cmp;
-use std::cmp::Ordering;
 use std::ffi::{c_int, c_uint};
 
 use crate::align::Align8;
@@ -335,264 +334,139 @@ pub fn get_mask_comp_ctx(a: &BlockContext, l: &BlockContext, yb4: c_int, xb4: c_
     cmp::min(a_ctx + l_ctx, 5)
 }
 
-fn cmp_counts(c1: u8, c2: u8) -> u8 {
-    use Ordering::*;
-    match c1.cmp(&c2) {
-        Less => 0,
-        Equal => 1,
-        Greater => 2,
+/// Comparisons in the AV1 single and compound reference selection trees.
+#[derive(Clone, Copy)]
+pub(crate) enum RefDecision {
+    Direction,
+    Forward,
+    Forward1,
+    Forward2,
+    Backward,
+    Backward1,
+    UniP1,
+}
+
+/// All seven reference selection contexts for a single block. The entropy
+/// decoder takes two to four decisions without changing the neighbours.
+pub(crate) struct RefContexts(u32);
+
+impl RefContexts {
+    #[inline]
+    pub(crate) fn new(
+        a: &BlockContext,
+        l: &BlockContext,
+        yb4: c_int,
+        xb4: c_int,
+        have_top: bool,
+        have_left: bool,
+    ) -> Self {
+        // Each decision compares two reference counts. A reference contributes
+        // +1 to the difference for the first group, -1 for the second, and 0
+        // if in neither. Pack the signed contributions as a weighted sum.
+        const fn pack(diffs: [i32; 7]) -> i32 {
+            let mut value = 0;
+            let mut i = 0;
+            while i < diffs.len() {
+                value += diffs[i] << (i * 4);
+                i += 1;
+            }
+            value
+        }
+        #[rustfmt::skip]
+        const DELTAS: [i32; 8] = [
+            //   Dir Fwd F1  F2 Bwd  B1 UniP1
+            pack([ 1,  1,  1,  0,  0,  0,  0]), // LAST
+            pack([ 1,  1, -1,  0,  0,  0,  1]), // LAST2
+            pack([ 1, -1,  0,  1,  0,  0, -1]), // LAST3
+            pack([ 1, -1,  0, -1,  0,  0, -1]), // GOLDEN
+            pack([-1,  0,  0,  0,  1,  1,  0]), // BWDREF
+            pack([-1,  0,  0,  0,  1, -1,  0]), // ALTREF2
+            pack([-1,  0,  0,  0, -1,  0,  0]), // ALTREF
+            0, // -1 (unused reference)
+        ];
+
+        let edge = |dir: &BlockContext, off: i32, available: bool| {
+            if !available {
+                return 0;
+            }
+            // Inter-frame context updates store [-1, -1] for intra blocks
+            // and [ref0, -1] for single prediction. Use the sentinel directly.
+            let off = off as usize;
+            let first = *dir.r#ref[0].index(off);
+            let second = *dir.r#ref[1].index(off);
+            debug_assert_eq!(first == -1, *dir.intra.index(off) != 0);
+            debug_assert_eq!(second != -1, dir.comp_type.index(off).is_some());
+            debug_assert!((-1..=6).contains(&first) && (-1..=6).contains(&second));
+            DELTAS[first as usize & 7] + DELTAS[second as usize & 7]
+        };
+
+        // Up to four references give differences in -4..=4. Bias each
+        // nibble by 4 so the final value is in 0..=8. Adding 4 (or 3) sets
+        // its high bit iff the difference is >= 0 (or > 0), with no carries
+        // between nibbles. Their sum is the required context 0, 1 or 2.
+        let counts = (0x0444_4444 + edge(a, xb4, have_top) + edge(l, yb4, have_left)) as u32;
+        let ge = ((counts + 0x0444_4444) & 0x0888_8888) >> 3;
+        let gt = ((counts + 0x0333_3333) & 0x0888_8888) >> 3;
+        Self(ge + gt)
+    }
+
+    #[inline]
+    pub(crate) fn get(&self, decision: RefDecision) -> u8 {
+        ((self.0 >> (decision as u32 * 4)) & 3) as u8
     }
 }
 
-#[inline]
-pub fn av1_get_ref_ctx(
-    a: &BlockContext,
-    l: &BlockContext,
-    yb4: c_int,
-    xb4: c_int,
-    have_top: bool,
-    have_left: bool,
-) -> u8 {
-    let mut cnt = [0; 2];
+#[test]
+fn reference_contexts_match_separate_counts() {
+    use RefDecision::*;
 
-    if have_top && *a.intra.index(xb4 as usize) == 0 {
-        cnt[(*a.r#ref[0].index(xb4 as usize) >= 4) as usize] += 1;
-        if a.comp_type.index(xb4 as usize).is_some() {
-            cnt[(*a.r#ref[1].index(xb4 as usize) >= 4) as usize] += 1;
-        }
+    fn set_edge(dir: &mut BlockContext, off: usize, refs: [i8; 2]) {
+        dir.r#ref[0].get_mut().0[off] = refs[0];
+        dir.r#ref[1].get_mut().0[off] = refs[1];
+        dir.intra.get_mut().0[off] = (refs[0] == -1) as u8;
+        dir.comp_type.get_mut().0[off] = (refs[1] != -1).then_some(CompInterType::Avg);
     }
 
-    if have_left && *l.intra.index(yb4 as usize) == 0 {
-        cnt[(*l.r#ref[0].index(yb4 as usize) >= 4) as usize] += 1;
-        if l.comp_type.index(yb4 as usize).is_some() {
-            cnt[(*l.r#ref[1].index(yb4 as usize) >= 4) as usize] += 1;
+    // Include every ordered reference pair, single, intra and unavailable
+    // neighbour. An unavailable edge deliberately contains stale inter data.
+    let mut cases = vec![None, Some([-1, -1])];
+    for r0 in 0..7 {
+        for r1 in -1..7 {
+            cases.push(Some([r0, r1]));
         }
     }
-
-    cmp_counts(cnt[0], cnt[1])
-}
-
-#[inline]
-pub fn av1_get_fwd_ref_ctx(
-    a: &BlockContext,
-    l: &BlockContext,
-    yb4: c_int,
-    xb4: c_int,
-    have_top: bool,
-    have_left: bool,
-) -> u8 {
-    let mut cnt = [0; 4];
-
-    if have_top && *a.intra.index(xb4 as usize) == 0 {
-        let ref0 = *a.r#ref[0].index(xb4 as usize);
-        if ref0 < 4 {
-            cnt[ref0 as usize] += 1;
-        }
-        let ref1 = *a.r#ref[1].index(xb4 as usize);
-        if a.comp_type.index(xb4 as usize).is_some() && ref1 < 4 {
-            cnt[ref1 as usize] += 1;
-        }
-    }
-
-    if have_left && *l.intra.index(yb4 as usize) == 0 {
-        let ref0 = *l.r#ref[0].index(yb4 as usize);
-        if ref0 < 4 {
-            cnt[ref0 as usize] += 1;
-        }
-        let ref1 = *l.r#ref[1].index(yb4 as usize);
-        if l.comp_type.index(yb4 as usize).is_some() && ref1 < 4 {
-            cnt[ref1 as usize] += 1;
-        }
-    }
-
-    cnt[0] += cnt[1];
-    cnt[2] += cnt[3];
-
-    cmp_counts(cnt[0], cnt[2])
-}
-
-#[inline]
-pub fn av1_get_fwd_ref_1_ctx(
-    a: &BlockContext,
-    l: &BlockContext,
-    yb4: c_int,
-    xb4: c_int,
-    have_top: bool,
-    have_left: bool,
-) -> u8 {
-    let mut cnt = [0; 2];
-
-    if have_top && *a.intra.index(xb4 as usize) == 0 {
-        let ref0 = *a.r#ref[0].index(xb4 as usize);
-        if ref0 < 2 {
-            cnt[ref0 as usize] += 1;
-        }
-        let ref1 = *a.r#ref[1].index(xb4 as usize);
-        if a.comp_type.index(xb4 as usize).is_some() && ref1 < 2 {
-            cnt[ref1 as usize] += 1;
-        }
-    }
-
-    if have_left && *l.intra.index(yb4 as usize) == 0 {
-        let ref0 = *l.r#ref[0].index(yb4 as usize);
-        if ref0 < 2 {
-            cnt[ref0 as usize] += 1;
-        }
-        let ref1 = *l.r#ref[1].index(yb4 as usize);
-        if l.comp_type.index(yb4 as usize).is_some() && ref1 < 2 {
-            cnt[ref1 as usize] += 1;
-        }
-    }
-
-    cmp_counts(cnt[0], cnt[1])
-}
-
-#[inline]
-pub fn av1_get_fwd_ref_2_ctx(
-    a: &BlockContext,
-    l: &BlockContext,
-    yb4: c_int,
-    xb4: c_int,
-    have_top: bool,
-    have_left: bool,
-) -> u8 {
-    let mut cnt = [0; 2];
-
-    if have_top && *a.intra.index(xb4 as usize) == 0 {
-        let ref0 = *a.r#ref[0].index(xb4 as usize);
-        if (ref0 ^ 2) < 2 {
-            cnt[(ref0 - 2) as usize] += 1;
-        }
-        let ref1 = *a.r#ref[1].index(xb4 as usize);
-        if a.comp_type.index(xb4 as usize).is_some() && (ref1 ^ 2) < 2 {
-            cnt[(ref1 - 2) as usize] += 1;
-        }
-    }
-
-    if have_left && *l.intra.index(yb4 as usize) == 0 {
-        let ref0 = *l.r#ref[0].index(yb4 as usize);
-        if (ref0 ^ 2) < 2 {
-            cnt[(ref0 - 2) as usize] += 1;
-        }
-        let ref1 = *l.r#ref[1].index(yb4 as usize);
-        if l.comp_type.index(yb4 as usize).is_some() && (ref1 ^ 2) < 2 {
-            cnt[(ref1 - 2) as usize] += 1;
-        }
-    }
-
-    cmp_counts(cnt[0], cnt[1])
-}
-
-#[inline]
-pub fn av1_get_bwd_ref_ctx(
-    a: &BlockContext,
-    l: &BlockContext,
-    yb4: c_int,
-    xb4: c_int,
-    have_top: bool,
-    have_left: bool,
-) -> u8 {
-    let mut cnt = [0; 3];
-
-    if have_top && *a.intra.index(xb4 as usize) == 0 {
-        let ref0 = *a.r#ref[0].index(xb4 as usize);
-        if ref0 >= 4 {
-            cnt[(ref0 - 4) as usize] += 1;
-        }
-        let ref1 = *a.r#ref[1].index(xb4 as usize);
-        if a.comp_type.index(xb4 as usize).is_some() && ref1 >= 4 {
-            cnt[(ref1 - 4) as usize] += 1;
-        }
-    }
-
-    if have_left && *l.intra.index(yb4 as usize) == 0 {
-        let ref0 = *l.r#ref[0].index(yb4 as usize);
-        if ref0 >= 4 {
-            cnt[(ref0 - 4) as usize] += 1;
-        }
-        let ref1 = *l.r#ref[1].index(yb4 as usize);
-        if l.comp_type.index(yb4 as usize).is_some() && ref1 >= 4 {
-            cnt[(ref1 - 4) as usize] += 1;
-        }
-    }
-
-    cnt[1] += cnt[0];
-
-    cmp_counts(cnt[1], cnt[2])
-}
-
-#[inline]
-pub fn av1_get_bwd_ref_1_ctx(
-    a: &BlockContext,
-    l: &BlockContext,
-    yb4: c_int,
-    xb4: c_int,
-    have_top: bool,
-    have_left: bool,
-) -> u8 {
-    let mut cnt = [0; 3];
-
-    if have_top && *a.intra.index(xb4 as usize) == 0 {
-        let ref0 = *a.r#ref[0].index(xb4 as usize);
-        if ref0 >= 4 {
-            cnt[(ref0 - 4) as usize] += 1;
-        }
-        let ref1 = *a.r#ref[1].index(xb4 as usize);
-        if a.comp_type.index(xb4 as usize).is_some() && ref1 >= 4 {
-            cnt[(ref1 - 4) as usize] += 1;
-        }
-    }
-
-    if have_left && *l.intra.index(yb4 as usize) == 0 {
-        let ref0 = *l.r#ref[0].index(yb4 as usize);
-        if ref0 >= 4 {
-            cnt[(ref0 - 4) as usize] += 1;
-        }
-        let ref1 = *l.r#ref[1].index(yb4 as usize);
-        if l.comp_type.index(yb4 as usize).is_some() && ref1 >= 4 {
-            cnt[(ref1 - 4) as usize] += 1;
-        }
-    }
-
-    cmp_counts(cnt[0], cnt[1])
-}
-
-#[inline]
-pub fn av1_get_uni_p1_ctx(
-    a: &BlockContext,
-    l: &BlockContext,
-    yb4: c_int,
-    xb4: c_int,
-    have_top: bool,
-    have_left: bool,
-) -> u8 {
-    let mut cnt = [0; 3];
-
-    if have_top && *a.intra.index(xb4 as usize) == 0 {
-        if let Some(cnt) = cnt.get_mut((*a.r#ref[0].index(xb4 as usize) - 1) as usize) {
-            *cnt += 1;
-        }
-        if a.comp_type.index(xb4 as usize).is_some() {
-            if let Some(cnt) = cnt.get_mut((*a.r#ref[1].index(xb4 as usize) - 1) as usize) {
-                *cnt += 1;
+    let mut a = BlockContext::default();
+    let mut l = BlockContext::default();
+    for &top in &cases {
+        set_edge(&mut a, 9, top.unwrap_or([4, 6]));
+        for &left in &cases {
+            set_edge(&mut l, 17, left.unwrap_or([0, 2]));
+            let ctx = RefContexts::new(&a, &l, 17, 9, top.is_some(), left.is_some());
+            let mut counts = [0u8; 7];
+            for r in [top, left].into_iter().flatten().flatten() {
+                if r >= 0 {
+                    counts[r as usize] += 1;
+                }
+            }
+            let [a, b, c, d, e, f, g] = counts;
+            for (decision, first, second) in [
+                (Direction, a + b + c + d, e + f + g),
+                (Forward, a + b, c + d),
+                (Forward1, a, b),
+                (Forward2, c, d),
+                (Backward, e + f, g),
+                (Backward1, e, f),
+                (UniP1, b, c + d),
+            ] {
+                let expected = match first.cmp(&second) {
+                    std::cmp::Ordering::Less => 0,
+                    std::cmp::Ordering::Equal => 1,
+                    std::cmp::Ordering::Greater => 2,
+                };
+                assert_eq!(ctx.get(decision), expected, "{top:?} {left:?}");
             }
         }
     }
-
-    if have_left && *l.intra.index(yb4 as usize) == 0 {
-        if let Some(cnt) = cnt.get_mut((*l.r#ref[0].index(yb4 as usize) - 1) as usize) {
-            *cnt += 1;
-        }
-        if l.comp_type.index(yb4 as usize).is_some() {
-            if let Some(cnt) = cnt.get_mut((*l.r#ref[1].index(yb4 as usize) - 1) as usize) {
-                *cnt += 1;
-            }
-        }
-    }
-
-    cnt[1] += cnt[2];
-
-    cmp_counts(cnt[0], cnt[1])
 }
 
 #[inline]

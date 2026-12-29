@@ -1745,6 +1745,7 @@ enum MaybeTempPixels<'a, TmpStride> {
     },
 }
 
+#[inline(always)]
 fn mc<BD: BitDepth>(
     f: &Rav1dFrameData,
     emu_edge: &mut ScratchEmuEdge,
@@ -1760,12 +1761,83 @@ fn mc<BD: BitDepth>(
     refidx: usize,
     filter_2d: Filter2d,
 ) -> Result<(), ()> {
+    mc_planes::<BD, 1>(
+        f,
+        emu_edge,
+        b,
+        [dst],
+        bw4,
+        bh4,
+        bx,
+        by,
+        pl,
+        mv,
+        refp,
+        refidx,
+        filter_2d,
+    )
+}
+
+// U and V use the same reference, sample grid, interpolation phases, and
+// projected rectangle, even when the reference changes resolution. Compute
+// these once, but keep the plane offsets and emulated edge pixels separate.
+#[inline]
+fn mc_chroma<BD: BitDepth>(
+    f: &Rav1dFrameData,
+    emu_edge: &mut ScratchEmuEdge,
+    b: Bxy,
+    offset: isize,
+    bw4: c_int,
+    bh4: c_int,
+    bx: c_int,
+    by: c_int,
+    mv: Mv,
+    refidx: usize,
+    filter: Filter2d,
+) -> Result<(), ()> {
+    let data = &f.cur.data.as_ref().unwrap().data;
+    let dst = [1, 2].map(|pl| MaybeTempPixels::NonTemp {
+        dst: data[pl].with_offset::<BD>() + offset,
+    });
+    mc_planes::<BD, 2>(
+        f,
+        emu_edge,
+        b,
+        dst,
+        bw4,
+        bh4,
+        bx,
+        by,
+        1,
+        mv,
+        &f.refp[refidx],
+        refidx,
+        filter,
+    )
+}
+
+fn mc_planes<BD: BitDepth, const N: usize>(
+    f: &Rav1dFrameData,
+    emu_edge: &mut ScratchEmuEdge,
+    b: Bxy,
+    dst: [MaybeTempPixels<()>; N],
+    bw4: c_int,
+    bh4: c_int,
+    bx: c_int,
+    by: c_int,
+    pl: usize,
+    mv: Mv,
+    refp: &Rav1dThreadPicture,
+    refidx: usize,
+    filter_2d: Filter2d,
+) -> Result<(), ()> {
     let bd = BD::from_c(f.bitdepth_max);
     let ref_data = &refp.p.data.as_ref().unwrap().data;
     let cur_data = &f.cur.data.as_ref().unwrap().data;
 
-    let ss_ver = (pl != 0 && f.cur.p.layout == Rav1dPixelLayout::I420) as c_int;
-    let ss_hor = (pl != 0 && f.cur.p.layout != Rav1dPixelLayout::I444) as c_int;
+    let chroma = N == 2 || pl != 0;
+    let ss_ver = (chroma && f.cur.p.layout == Rav1dPixelLayout::I420) as c_int;
+    let ss_hor = (chroma && f.cur.p.layout != Rav1dPixelLayout::I444) as c_int;
     let h_mul = 4 >> ss_hor;
     let v_mul = 4 >> ss_ver;
     let mvx = mv.x as c_int;
@@ -1786,43 +1858,46 @@ fn mc<BD: BitDepth>(
             w = f.bw * 4 >> ss_hor;
             h = f.bh * 4 >> ss_ver;
         }
-        let r#ref = if dx < (mx != 0) as c_int * 3
+        let emulate = dx < (mx != 0) as c_int * 3
             || dy < (my != 0) as c_int * 3
             || dx + bw4 * h_mul + (mx != 0) as c_int * 4 > w
-            || dy + bh4 * v_mul + (my != 0) as c_int * 4 > h
-        {
-            let emu_edge_buf = emu_edge.buf_mut::<BD>();
-            f.dsp.mc.emu_edge.call::<BD>(
-                (bw4 * h_mul + (mx != 0) as c_int * 7) as intptr_t,
-                (bh4 * v_mul + (my != 0) as c_int * 7) as intptr_t,
-                w as intptr_t,
-                h as intptr_t,
-                (dx - (mx != 0) as c_int * 3) as intptr_t,
-                (dy - (my != 0) as c_int * 3) as intptr_t,
-                emu_edge_buf,
-                192,
-                &ref_data[pl],
-            );
-            let stride = 192;
-            Rav1dPictureDataComponentOffset {
-                data: &Rav1dPictureDataComponent::wrap_buf::<BD>(emu_edge_buf, stride),
-                offset: stride * (my != 0) as usize * 3 + (mx != 0) as usize * 3,
-            }
-        } else {
-            let r#ref = &ref_data[pl];
-            r#ref.with_offset::<BD>() + (dy as isize * r#ref.pixel_stride::<BD>()) + dx as usize
-        };
+            || dy + bh4 * v_mul + (my != 0) as c_int * 4 > h;
+        for (index, dst) in dst.into_iter().enumerate() {
+            let pl = pl + index;
+            let r#ref = if emulate {
+                let emu_edge_buf = emu_edge.buf_mut::<BD>();
+                f.dsp.mc.emu_edge.call::<BD>(
+                    (bw4 * h_mul + (mx != 0) as c_int * 7) as intptr_t,
+                    (bh4 * v_mul + (my != 0) as c_int * 7) as intptr_t,
+                    w as intptr_t,
+                    h as intptr_t,
+                    (dx - (mx != 0) as c_int * 3) as intptr_t,
+                    (dy - (my != 0) as c_int * 3) as intptr_t,
+                    emu_edge_buf,
+                    192,
+                    &ref_data[pl],
+                );
+                let stride = 192;
+                Rav1dPictureDataComponentOffset {
+                    data: &Rav1dPictureDataComponent::wrap_buf::<BD>(emu_edge_buf, stride),
+                    offset: stride * (my != 0) as usize * 3 + (mx != 0) as usize * 3,
+                }
+            } else {
+                let r#ref = &ref_data[pl];
+                r#ref.with_offset::<BD>() + (dy as isize * r#ref.pixel_stride::<BD>()) + dx as usize
+            };
 
-        let w = bw4 * h_mul;
-        let h = bh4 * v_mul;
-        let mx = mx << (ss_hor == 0) as u8;
-        let my = my << (ss_ver == 0) as u8;
-        match dst {
-            MaybeTempPixels::NonTemp { dst } => {
-                f.dsp.mc.mc[filter_2d].call::<BD>(dst, r#ref, w, h, mx, my, bd);
-            }
-            MaybeTempPixels::Temp { tmp, tmp_stride: _ } => {
-                f.dsp.mc.mct[filter_2d].call::<BD>(tmp, r#ref, w, h, mx, my, bd);
+            let w = bw4 * h_mul;
+            let h = bh4 * v_mul;
+            let mx = mx << (ss_hor == 0) as u8;
+            let my = my << (ss_ver == 0) as u8;
+            match dst {
+                MaybeTempPixels::NonTemp { dst } => {
+                    f.dsp.mc.mc[filter_2d].call::<BD>(dst, r#ref, w, h, mx, my, bd);
+                }
+                MaybeTempPixels::Temp { tmp, tmp_stride: _ } => {
+                    f.dsp.mc.mct[filter_2d].call::<BD>(tmp, r#ref, w, h, mx, my, bd);
+                }
             }
         }
     } else {
@@ -1860,44 +1935,50 @@ fn mc<BD: BitDepth>(
 
         let w = refp.p.p.w + ss_hor >> ss_hor;
         let h = refp.p.p.h + ss_ver >> ss_ver;
-        let r#ref = if left < 3 || top < 3 || right + 4 > w || bottom + 4 > h {
-            let emu_edge_buf = emu_edge.buf_mut::<BD>();
-            f.dsp.mc.emu_edge.call::<BD>(
-                (right - left + 7) as intptr_t,
-                (bottom - top + 7) as intptr_t,
-                w as intptr_t,
-                h as intptr_t,
-                (left - 3) as intptr_t,
-                (top - 3) as intptr_t,
-                emu_edge_buf,
-                320,
-                &ref_data[pl],
-            );
-            if debug_block_info!(f, b) {
-                println!("Emu");
-            }
-            let stride = 320;
-            Rav1dPictureDataComponentOffset {
-                data: &Rav1dPictureDataComponent::wrap_buf::<BD>(emu_edge_buf, stride),
-                offset: stride * 3 + 3,
-            }
-        } else {
-            let r#ref = &ref_data[pl];
-            r#ref.with_offset::<BD>() + (top as isize * r#ref.pixel_stride::<BD>()) + left as isize
-        };
+        let emulate = left < 3 || top < 3 || right + 4 > w || bottom + 4 > h;
+        for (index, dst) in dst.into_iter().enumerate() {
+            let pl = pl + index;
+            let r#ref = if emulate {
+                let emu_edge_buf = emu_edge.buf_mut::<BD>();
+                f.dsp.mc.emu_edge.call::<BD>(
+                    (right - left + 7) as intptr_t,
+                    (bottom - top + 7) as intptr_t,
+                    w as intptr_t,
+                    h as intptr_t,
+                    (left - 3) as intptr_t,
+                    (top - 3) as intptr_t,
+                    emu_edge_buf,
+                    320,
+                    &ref_data[pl],
+                );
+                if debug_block_info!(f, b) {
+                    println!("Emu");
+                }
+                let stride = 320;
+                Rav1dPictureDataComponentOffset {
+                    data: &Rav1dPictureDataComponent::wrap_buf::<BD>(emu_edge_buf, stride),
+                    offset: stride * 3 + 3,
+                }
+            } else {
+                let r#ref = &ref_data[pl];
+                r#ref.with_offset::<BD>()
+                    + (top as isize * r#ref.pixel_stride::<BD>())
+                    + left as isize
+            };
 
-        let w = bw4 * h_mul;
-        let h = bh4 * v_mul;
-        let mx = pos_x & 0x3ff;
-        let my = pos_y & 0x3ff;
-        let dx = f.svc[refidx][0].step;
-        let dy = f.svc[refidx][1].step;
-        match dst {
-            MaybeTempPixels::NonTemp { dst } => {
-                f.dsp.mc.mc_scaled[filter_2d].call::<BD>(dst, r#ref, w, h, mx, my, dx, dy, bd);
-            }
-            MaybeTempPixels::Temp { tmp, tmp_stride: _ } => {
-                f.dsp.mc.mct_scaled[filter_2d].call::<BD>(tmp, r#ref, w, h, mx, my, dx, dy, bd);
+            let w = bw4 * h_mul;
+            let h = bh4 * v_mul;
+            let mx = pos_x & 0x3ff;
+            let my = pos_y & 0x3ff;
+            let dx = f.svc[refidx][0].step;
+            let dy = f.svc[refidx][1].step;
+            match dst {
+                MaybeTempPixels::NonTemp { dst } => {
+                    f.dsp.mc.mc_scaled[filter_2d].call::<BD>(dst, r#ref, w, h, mx, my, dx, dy, bd);
+                }
+                MaybeTempPixels::Temp { tmp, tmp_stride: _ } => {
+                    f.dsp.mc.mct_scaled[filter_2d].call::<BD>(tmp, r#ref, w, h, mx, my, dx, dy, bd);
+                }
             }
         }
     }
@@ -1905,12 +1986,92 @@ fn mc<BD: BitDepth>(
     Ok(())
 }
 
-fn obmc<BD: BitDepth>(
+// Predict the part of one neighbor used by OBMC. The lower quarter
+// of a top overlap has zero weight. Use the full height for blending,
+// but only read the rows needed to make the predictor.
+#[inline]
+fn obmc_predict<BD: BitDepth, const N: usize, const TOP: bool>(
+    f: &Rav1dFrameData,
+    emu_edge: &mut ScratchEmuEdge,
+    lap: &mut [BD::Pixel; crate::internal::SCRATCH_LAP_LEN],
+    dst: [Rav1dPictureDataComponentOffset; N],
+    pos: Bxy,
+    w4: i32,
+    h4: i32,
+    sx: i32,
+    sy: i32,
+    idx: usize,
+    mv: Mv,
+    filter: Filter2d,
+) -> Result<(), ()> {
+    let refp = &f.refp[idx];
+    let p = &f.cur.p;
+    let pred_h4 = if TOP { (h4 * 3 + 3) >> 2 } else { h4 };
+    let w = w4 * (4 >> sx);
+    let h = h4 * (4 >> sy);
+    let direct = if refp.p.p.w == p.w && refp.p.p.h == p.h {
+        translation_axis(pos.x * 4, w4 * 4, p.w, mv.x, sx).zip(translation_axis(
+            pos.y * 4,
+            pred_h4 * 4,
+            p.h,
+            mv.y,
+            sy,
+        ))
+    } else {
+        None
+    };
+    let blend = if TOP {
+        &f.dsp.mc.blend_h
+    } else {
+        &f.dsp.mc.blend_v
+    };
+    for (index, dst) in dst.into_iter().enumerate() {
+        let pl = if N == 1 { 0 } else { 1 + index };
+        let tmp = Rav1dPictureDataComponentOffset {
+            data: &Rav1dPictureDataComponent::wrap_buf::<BD>(lap, w as usize),
+            offset: 0,
+        };
+        if let Some((x, y)) = direct {
+            let src = refp.p.data.as_ref().unwrap().data[pl].with_offset::<BD>();
+            let src = src + (x >> sx) as isize + (y >> sy) as isize * src.pixel_stride::<BD>();
+            f.dsp.mc.mc[filter].call::<BD>(
+                tmp,
+                src,
+                w,
+                pred_h4 * (4 >> sy),
+                (mv.x as i32) << (1 - sx) & 15,
+                (mv.y as i32) << (1 - sy) & 15,
+                BD::from_c(f.bitdepth_max),
+            );
+        } else {
+            mc::<BD>(
+                f,
+                emu_edge,
+                pos,
+                MaybeTempPixels::NonTemp { dst: tmp },
+                w4,
+                pred_h4,
+                pos.x,
+                pos.y,
+                pl,
+                mv,
+                refp,
+                idx,
+                filter,
+            )?;
+        }
+        blend.call::<BD>(dst, lap, w, h);
+    }
+    Ok(())
+}
+
+// N = 1 for luma or 2 for the two chroma planes. Each neighbor is
+// visited once per grid. The overlap buffer is reused after each blend.
+fn obmc<BD: BitDepth, const N: usize>(
     f: &Rav1dFrameData,
     t: &mut Rav1dTaskContext,
-    dst: Rav1dPictureDataComponentOffset,
+    dst: [Rav1dPictureDataComponentOffset; N],
     b_dim: &[u8; 4],
-    pl: usize,
     bx4: c_int,
     by4: c_int,
     w4: c_int,
@@ -1920,56 +2081,51 @@ fn obmc<BD: BitDepth>(
     let r = &t.rt.r[(t.b.y as usize & 31) + 5 - 1..];
     let scratch = t.scratch.inter_mut();
     let lap = scratch.lap_inter.lap_mut::<BD>();
-    let ss_ver = (pl != 0 && f.cur.p.layout == Rav1dPixelLayout::I420) as c_int;
-    let ss_hor = (pl != 0 && f.cur.p.layout != Rav1dPixelLayout::I444) as c_int;
+    let ss_ver = (N == 2 && f.cur.p.layout == Rav1dPixelLayout::I420) as c_int;
+    let ss_hor = (N == 2 && f.cur.p.layout != Rav1dPixelLayout::I444) as c_int;
     let h_mul = 4 >> ss_hor;
     let v_mul = 4 >> ss_ver;
     let ts = &f.ts[t.ts];
 
     if t.b.y > ts.tiling.row_start
-        && (pl == 0 || b_dim[0] as c_int * h_mul + b_dim[1] as c_int * v_mul >= 16)
+        && (N == 1 || b_dim[0] as c_int * h_mul + b_dim[1] as c_int * v_mul >= 16)
     {
         let mut i = 0;
         let mut x = 0;
         while x < w4 && i < cmp::min(b_dim[2], 4) {
             // only odd blocks are considered for overlap handling, hence +1
             let a_r = *f.rf.r.index(r[0] + t.b.x as usize + x as usize + 1);
-            let a_b_dim = a_r.bs.dimensions();
-            let step4 = clip(a_b_dim[0], 2, 16);
+            // A two-unit edge can visit at most one neighbor.
+            let step4 = if b_dim[0] == 2 {
+                2
+            } else {
+                clip(a_r.bs.dimensions()[0], 2, 16)
+            };
 
             if a_r.r#ref.r#ref[0] > 0 {
                 let ow4 = cmp::min(step4, b_dim[0]);
                 let oh4 = cmp::min(b_dim[1], 16) >> 1;
-                mc::<BD>(
+                let idx = a_r.r#ref.r#ref[0] as usize - 1;
+                let filter = DAV1D_FILTER_2D
+                    [*f.a[t.a].filter[1].index((bx4 + x + 1) as usize) as usize]
+                    [*f.a[t.a].filter[0].index((bx4 + x + 1) as usize) as usize];
+                obmc_predict::<BD, N, true>(
                     f,
                     &mut scratch.emu_edge,
-                    t.b,
-                    MaybeTempPixels::NonTemp {
-                        dst: Rav1dPictureDataComponentOffset {
-                            data: &Rav1dPictureDataComponent::wrap_buf::<BD>(
-                                lap,
-                                ow4 as usize * h_mul as usize,
-                            ),
-                            offset: 0,
-                        },
-                    },
-                    ow4 as c_int,
-                    oh4 as c_int * 3 + 3 >> 2,
-                    t.b.x + x,
-                    t.b.y,
-                    pl,
-                    a_r.mv.mv[0],
-                    &f.refp[a_r.r#ref.r#ref[0] as usize - 1],
-                    a_r.r#ref.r#ref[0] as usize - 1,
-                    DAV1D_FILTER_2D[*f.a[t.a].filter[1].index((bx4 + x + 1) as usize) as usize]
-                        [*f.a[t.a].filter[0].index((bx4 + x + 1) as usize) as usize],
-                )?;
-                f.dsp.mc.blend_h.call::<BD>(
-                    dst + (x * h_mul) as usize,
                     lap,
-                    h_mul * ow4 as c_int,
-                    v_mul * oh4 as c_int,
-                );
+                    dst.map(|d| d + (x * h_mul) as usize),
+                    Bxy {
+                        x: t.b.x + x,
+                        y: t.b.y,
+                    },
+                    ow4.into(),
+                    oh4.into(),
+                    ss_hor,
+                    ss_ver,
+                    idx,
+                    a_r.mv.mv[0],
+                    filter,
+                )?;
                 i += 1;
             }
             x += step4 as c_int;
@@ -1982,42 +2138,36 @@ fn obmc<BD: BitDepth>(
         while y < h4 && i < cmp::min(b_dim[3], 4) {
             // only odd blocks are considered for overlap handling, hence +1
             let l_r = *f.rf.r.index(r[y as usize + 1 + 1] + t.b.x as usize - 1);
-            let l_b_dim = l_r.bs.dimensions();
-            let step4 = clip(l_b_dim[1], 2, 16);
+            // A two-unit edge can visit at most one neighbor.
+            let step4 = if b_dim[1] == 2 {
+                2
+            } else {
+                clip(l_r.bs.dimensions()[1], 2, 16)
+            };
 
             if l_r.r#ref.r#ref[0] > 0 {
                 let ow4 = cmp::min(b_dim[0], 16) >> 1;
                 let oh4 = cmp::min(step4, b_dim[1]);
-                mc::<BD>(
+                let idx = l_r.r#ref.r#ref[0] as usize - 1;
+                let filter = DAV1D_FILTER_2D[*t.l.filter[1].index((by4 + y + 1) as usize) as usize]
+                    [*t.l.filter[0].index((by4 + y + 1) as usize) as usize];
+                obmc_predict::<BD, N, false>(
                     f,
                     &mut scratch.emu_edge,
-                    t.b,
-                    MaybeTempPixels::NonTemp {
-                        dst: Rav1dPictureDataComponentOffset {
-                            data: &Rav1dPictureDataComponent::wrap_buf::<BD>(
-                                lap,
-                                ow4 as usize * h_mul as usize,
-                            ),
-                            offset: 0,
-                        },
-                    },
-                    ow4 as c_int,
-                    oh4 as c_int,
-                    t.b.x,
-                    t.b.y + y,
-                    pl,
-                    l_r.mv.mv[0],
-                    &f.refp[l_r.r#ref.r#ref[0] as usize - 1],
-                    l_r.r#ref.r#ref[0] as usize - 1,
-                    DAV1D_FILTER_2D[*t.l.filter[1].index((by4 + y + 1) as usize) as usize]
-                        [*t.l.filter[0].index((by4 + y + 1) as usize) as usize],
-                )?;
-                f.dsp.mc.blend_v.call::<BD>(
-                    dst + (y * v_mul) as isize * dst.pixel_stride::<BD>(),
                     lap,
-                    h_mul * ow4 as c_int,
-                    v_mul * oh4 as c_int,
-                );
+                    dst.map(|d| d + (y * v_mul) as isize * d.pixel_stride::<BD>()),
+                    Bxy {
+                        x: t.b.x,
+                        y: t.b.y + y,
+                    },
+                    ow4.into(),
+                    oh4.into(),
+                    ss_hor,
+                    ss_ver,
+                    idx,
+                    l_r.mv.mv[0],
+                    filter,
+                )?;
                 i += 1;
             }
             y += step4 as c_int;
@@ -2818,14 +2968,15 @@ fn translation_axis(origin: i32, len: i32, frame: i32, mv: i16, sub: i32) -> Opt
     (start >= 3 * margin && start + len + 4 * margin <= frame).then_some(start)
 }
 
-// Unscaled single-reference translation, with no warping or blending.
-// The caller excludes sub-8x8 blocks, which can share chroma predictors.
+// Unscaled single-reference translation. OBMC blends the neighbors afterwards.
+// Sub-8x8 blocks that share a chroma predictor keep the split MC path.
 fn try_translation<BD: BitDepth>(
     f: &Rav1dFrameData,
     pos: Bxy,
     inter: &Av1BlockInter,
     w: i32,
     h: i32,
+    has_uv: bool,
 ) -> bool {
     let p = &f.cur.p;
     let r = &f.refp[inter.r#ref[0] as usize].p;
@@ -2834,9 +2985,8 @@ fn try_translation<BD: BitDepth>(
     }
     let (x, y) = (pos.x * 4, pos.y * 4);
     let mv = inter.nd.one_d.mv[0];
-    let has_uv = p.layout != Rav1dPixelLayout::I400;
     let sx = (has_uv && p.layout != Rav1dPixelLayout::I444) as i32;
-    let sy = (p.layout == Rav1dPixelLayout::I420) as i32;
+    let sy = (has_uv && p.layout == Rav1dPixelLayout::I420) as i32;
     let Some(rx) = translation_axis(x, w, p.w, mv.x, sx) else {
         return false;
     };
@@ -2953,13 +3103,27 @@ pub(crate) fn rav1d_recon_b_inter<BD: BitDepth>(
             }
         }
     } else if inter.comp_type.is_none()
-        && inter.motion_mode == MotionMode::Translation
+        && inter.motion_mode != MotionMode::Warp
         && inter.interintra_type.is_none()
-        && bw4 >= 2
-        && bh4 >= 2
+        && (!has_chroma || bw4 >= 2 && bh4 >= 2)
         && (inter.inter_mode != GLOBALMV || f.gmv_warp_allowed[inter.r#ref[0] as usize] == 0)
-        && try_translation::<BD>(f, t.b, inter, bw4 * 4, bh4 * 4)
+        && try_translation::<BD>(f, t.b, inter, bw4 * 4, bh4 * 4, has_chroma)
     {
+        if inter.motion_mode == MotionMode::Obmc {
+            obmc::<BD, 1>(f, t, [y_dst], b_dim, bx4, by4, w4, h4)?;
+            if has_chroma {
+                obmc::<BD, 2>(
+                    f,
+                    t,
+                    [1, 2].map(|p| cur_data[p].with_offset::<BD>() + uvdstoff),
+                    b_dim,
+                    bx4,
+                    by4,
+                    w4,
+                    h4,
+                )?;
+            }
+        }
         t.tl_4x4_filter = inter.filter2d;
     } else if inter.comp_type == Some(CompInterType::Avg)
         && crate::mc::compound::try_avg::<BD>(f, t.b, inter, bw4 * 4, bh4 * 4)
@@ -3189,7 +3353,7 @@ pub(crate) fn rav1d_recon_b_inter<BD: BitDepth>(
                 filter_2d,
             )?;
             if inter.motion_mode == MotionMode::Obmc {
-                obmc::<BD>(f, t, y_dst, b_dim, 0, bx4, by4, w4, h4)?;
+                obmc::<BD, 1>(f, t, [y_dst], b_dim, bx4, by4, w4, h4)?;
             }
         }
         if let Some(interintra_type) = inter.interintra_type {
@@ -3284,26 +3448,21 @@ pub(crate) fn rav1d_recon_b_inter<BD: BitDepth>(
                 let mut h_off = 0isize;
                 let mut v_off = 0isize;
                 if bw4 == 1 && bh4 == ss_ver {
-                    for pl in 0..2 {
-                        let r = *f.rf.r.index(r[0] + t.b.x as usize - 1);
-                        mc::<BD>(
-                            f,
-                            &mut t.scratch.inter_mut().emu_edge,
-                            t.b,
-                            MaybeTempPixels::NonTemp {
-                                dst: cur_data[1 + pl].with_offset::<BD>() + uvdstoff,
-                            },
-                            bw4,
-                            bh4,
-                            t.b.x - 1,
-                            t.b.y - 1,
-                            1 + pl,
-                            r.mv.mv[0],
-                            &f.refp[r.r#ref.r#ref[0] as usize - 1],
-                            r.r#ref.r#ref[0] as usize - 1,
-                            t.tl_4x4_filter,
-                        )?;
-                    }
+                    let r = *f.rf.r.index(r[0] + t.b.x as usize - 1);
+                    mc_chroma::<BD>(
+                        f,
+                        &mut t.scratch.inter_mut().emu_edge,
+                        t.b,
+                        uvdstoff,
+                        bw4,
+                        bh4,
+                        t.b.x - 1,
+                        t.b.y - 1,
+                        r.mv.mv[0],
+                        r.r#ref.r#ref[0] as usize - 1,
+                        t.tl_4x4_filter,
+                    )?;
+
                     v_off = 2 * BD::pxstride(f.cur.stride[1]);
                     h_off = 2;
                 }
@@ -3311,73 +3470,58 @@ pub(crate) fn rav1d_recon_b_inter<BD: BitDepth>(
                     let left_filter_2d = DAV1D_FILTER_2D
                         [*t.l.filter[1].index(by4 as usize) as usize]
                         [*t.l.filter[0].index(by4 as usize) as usize];
-                    for pl in 0..2 {
-                        let r = *f.rf.r.index(r[1] + t.b.x as usize - 1);
-                        mc::<BD>(
-                            f,
-                            &mut t.scratch.inter_mut().emu_edge,
-                            t.b,
-                            MaybeTempPixels::NonTemp {
-                                dst: cur_data[1 + pl].with_offset::<BD>() + uvdstoff + v_off,
-                            },
-                            bw4,
-                            bh4,
-                            t.b.x - 1,
-                            t.b.y,
-                            1 + pl,
-                            r.mv.mv[0],
-                            &f.refp[r.r#ref.r#ref[0] as usize - 1],
-                            r.r#ref.r#ref[0] as usize - 1,
-                            left_filter_2d,
-                        )?;
-                    }
+                    let r = *f.rf.r.index(r[1] + t.b.x as usize - 1);
+                    mc_chroma::<BD>(
+                        f,
+                        &mut t.scratch.inter_mut().emu_edge,
+                        t.b,
+                        uvdstoff + v_off,
+                        bw4,
+                        bh4,
+                        t.b.x - 1,
+                        t.b.y,
+                        r.mv.mv[0],
+                        r.r#ref.r#ref[0] as usize - 1,
+                        left_filter_2d,
+                    )?;
+
                     h_off = 2;
                 }
                 if bh4 == ss_ver {
                     let top_filter_2d = DAV1D_FILTER_2D
                         [*f.a[t.a].filter[1].index(bx4 as usize) as usize]
                         [*f.a[t.a].filter[0].index(bx4 as usize) as usize];
-                    for pl in 0..2 {
-                        let r = *f.rf.r.index(r[0] + t.b.x as usize);
-                        mc::<BD>(
-                            f,
-                            &mut t.scratch.inter_mut().emu_edge,
-                            t.b,
-                            MaybeTempPixels::NonTemp {
-                                dst: cur_data[1 + pl].with_offset::<BD>() + uvdstoff + h_off,
-                            },
-                            bw4,
-                            bh4,
-                            t.b.x,
-                            t.b.y - 1,
-                            1 + pl,
-                            r.mv.mv[0],
-                            &f.refp[r.r#ref.r#ref[0] as usize - 1],
-                            r.r#ref.r#ref[0] as usize - 1,
-                            top_filter_2d,
-                        )?;
-                    }
-                    v_off = 2 * BD::pxstride(f.cur.stride[1]);
-                }
-                for pl in 0..2 {
-                    mc::<BD>(
+                    let r = *f.rf.r.index(r[0] + t.b.x as usize);
+                    mc_chroma::<BD>(
                         f,
                         &mut t.scratch.inter_mut().emu_edge,
                         t.b,
-                        MaybeTempPixels::NonTemp {
-                            dst: cur_data[1 + pl].with_offset::<BD>() + uvdstoff + h_off + v_off,
-                        },
+                        uvdstoff + h_off,
                         bw4,
                         bh4,
                         t.b.x,
-                        t.b.y,
-                        1 + pl,
-                        inter.nd.one_d.mv[0],
-                        refp,
-                        inter.r#ref[0] as usize,
-                        filter_2d,
+                        t.b.y - 1,
+                        r.mv.mv[0],
+                        r.r#ref.r#ref[0] as usize - 1,
+                        top_filter_2d,
                     )?;
+
+                    v_off = 2 * BD::pxstride(f.cur.stride[1]);
                 }
+
+                mc_chroma::<BD>(
+                    f,
+                    &mut t.scratch.inter_mut().emu_edge,
+                    t.b,
+                    uvdstoff + h_off + v_off,
+                    bw4,
+                    bh4,
+                    t.b.x,
+                    t.b.y,
+                    inter.nd.one_d.mv[0],
+                    inter.r#ref[0] as usize,
+                    filter_2d,
+                )?;
             } else {
                 if cmp::min(cbw4, cbh4) > 1
                     && (inter.inter_mode == GLOBALMV
@@ -3404,28 +3548,30 @@ pub(crate) fn rav1d_recon_b_inter<BD: BitDepth>(
                         )?;
                     }
                 } else {
-                    for pl in 0..2 {
-                        mc::<BD>(
+                    mc_chroma::<BD>(
+                        f,
+                        &mut t.scratch.inter_mut().emu_edge,
+                        t.b,
+                        uvdstoff,
+                        bw4 << (bw4 == ss_hor) as c_int,
+                        bh4 << (bh4 == ss_ver) as c_int,
+                        t.b.x & !ss_hor,
+                        t.b.y & !ss_ver,
+                        inter.nd.one_d.mv[0],
+                        inter.r#ref[0] as usize,
+                        filter_2d,
+                    )?;
+                    if inter.motion_mode == MotionMode::Obmc {
+                        obmc::<BD, 2>(
                             f,
-                            &mut t.scratch.inter_mut().emu_edge,
-                            t.b,
-                            MaybeTempPixels::NonTemp {
-                                dst: cur_data[1 + pl].with_offset::<BD>() + uvdstoff,
-                            },
-                            bw4 << (bw4 == ss_hor) as c_int,
-                            bh4 << (bh4 == ss_ver) as c_int,
-                            t.b.x & !ss_hor,
-                            t.b.y & !ss_ver,
-                            1 + pl,
-                            inter.nd.one_d.mv[0],
-                            refp,
-                            inter.r#ref[0] as usize,
-                            filter_2d,
+                            t,
+                            [1, 2].map(|p| cur_data[p].with_offset::<BD>() + uvdstoff),
+                            b_dim,
+                            bx4,
+                            by4,
+                            w4,
+                            h4,
                         )?;
-                        let uv_dst = cur_data[1 + pl].with_offset::<BD>() + uvdstoff;
-                        if inter.motion_mode == MotionMode::Obmc {
-                            obmc::<BD>(f, t, uv_dst, b_dim, 1 + pl, bx4, by4, w4, h4)?;
-                        }
                     }
                 }
                 if let Some(interintra_type) = inter.interintra_type {
@@ -4240,8 +4386,8 @@ mod translation_tests {
         // Exercise both parities at the frame edge, negative displacement,
         // odd-pixel chroma phases and every fractional motion phase.
         for frame in [63, 64, 65] {
-            for origin in (0..frame).step_by(8) {
-                for len in [8, 16, 32, 64] {
+            for origin in (0..frame).step_by(4) {
+                for len in [4, 8, 12, 16, 24, 32, 48, 64] {
                     for sub in 0..=1 {
                         for mv in -512i16..=512 {
                             let Some(start) = translation_axis(origin, len, frame, mv, sub) else {
@@ -4255,6 +4401,7 @@ mod translation_tests {
                                 let end = off + (len >> shift);
                                 let limit = (frame + shift) >> shift;
                                 assert_eq!(start >> shift, off);
+                                assert_eq!((i32::from(mv) << (1 - shift)) & 15, frac * 16 / unit);
                                 assert!(off >= if frac == 0 { 0 } else { 3 });
                                 assert!(end + if frac == 0 { 0 } else { 4 } <= limit);
                             }
