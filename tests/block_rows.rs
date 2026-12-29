@@ -102,3 +102,36 @@ fn scaled_inter_prediction_matches_aosp() -> Rav1dResult {
     }
     Ok(())
 }
+
+// FNV-1a over visible Y, U and V from AOSP libdav1d 0069f16.
+// ffmpeg -f lavfi -i testsrc2=size=160x120:rate=30 -frames:v 12 -c:v libaom-av1
+//   -threads 1 -cpu-used 2 -g 30 -crf 28 -b:v 0 -aom-params enable-obmc=1 -f ivf obmc.ivf
+// ffmpeg -f lavfi -i 'testsrc2=size=134x98:rate=30,format=yuv444p,crop=133:97:1:1'
+//   -frames:v 10 -c:v libaom-av1 -threads 1 -cpu-used 4 -g 30 -crf 26 -b:v 0 -f ivf tiny444.ivf
+#[test]
+fn small_inter_predictors_match_aosp() -> Rav1dResult {
+    // In 4:2:0, 8x8 OBMC omits the top chroma overlap and sub-8x8
+    // predictors can need a separate filter for each chroma quadrant.
+    // In 4:4:4 even a 4x4 block can predict all three planes directly.
+    let cases = [
+        (
+            include_bytes!("fixtures/obmc.ivf").as_slice(),
+            (160, 120),
+            12,
+            0x3848be200d6946ff,
+        ),
+        (
+            include_bytes!("fixtures/tiny444.ivf").as_slice(),
+            (133, 97),
+            10,
+            0xf844b683650a117a,
+        ),
+    ];
+    for (ivf, size, frames, expected) in cases {
+        let reference = decode(ivf, 1, 1)?;
+        assert_eq!(reference.sizes, vec![size; frames]);
+        assert_eq!(reference.checksum(), expected);
+        assert!(decode(ivf, 4, 2)? == reference);
+    }
+    Ok(())
+}

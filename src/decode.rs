@@ -36,8 +36,7 @@ use crate::include::dav1d::picture::Rav1dPicture;
 use crate::internal::{
     Bxy, Rav1dBitDepthDSPContext, Rav1dContext, Rav1dContextTaskType, Rav1dFrameContext,
     Rav1dFrameContextFrameThread, Rav1dFrameContextLf, Rav1dFrameData, Rav1dState,
-    Rav1dTaskContext, Rav1dTileState, Rav1dTileStateContext, ScalableMotionParams, ScratchPal,
-    TileStateRef,
+    Rav1dTaskContext, Rav1dTileState, Rav1dTileStateContext, ScalableMotionParams, TileStateRef,
 };
 use crate::intra_edge::{EdgeFlags, EdgeIndex, IntraEdges};
 use crate::levels::{
@@ -550,86 +549,119 @@ fn findoddzero(buf: &[u8]) -> bool {
         .is_some()
 }
 
-fn order_palette(
-    pal_idx: &[u8],
+// The high byte holds the CDF context. Each of the eight ranks in the low
+// 24 bits holds a three-bit color index, independent of the host byte order.
+const fn palette_entry(top: usize, left: usize, corner: usize) -> u32 {
+    let mut score = [0u8; 8];
+    score[top] += 2;
+    score[left] += 2;
+    score[corner] += 1;
+    let ctx = 1 + 2 * (top == left) as u32 + (corner == top || corner == left) as u32;
+    let mut entry = ctx << 24;
+    let mut color = 0;
+    while color < 8 {
+        // Higher weights come first, ties prefer the lower color index.
+        let mut rank = 0;
+        let mut other = 0;
+        while other < 8 {
+            rank += (score[other] > score[color] || (score[other] == score[color] && other < color))
+                as u32;
+            other += 1;
+        }
+        entry |= (color as u32) << (3 * rank);
+        color += 1;
+    }
+    entry
+}
+
+static PALETTE_ORDER: [u32; 512] = {
+    let mut entries = [0; 512];
+    let mut i = 0;
+    while i < entries.len() {
+        entries[i] = palette_entry(i >> 6, (i >> 3) & 7, i & 7);
+        i += 1;
+    }
+    entries
+};
+
+static PALETTE_EDGE: [u32; 8] = {
+    let mut entries = [0; 8];
+    let mut i = 0;
+    while i < entries.len() {
+        // A single neighbor ranks first, with context zero.
+        entries[i] = palette_entry(i, i, i) & 0x00ff_ffff;
+        i += 1;
+    }
+    entries
+};
+
+fn decode_palette_map(
+    msac: &mut MsacContext,
+    cdf: &mut [[u16; 8]; 5],
+    pixels: &mut [u8],
+    size: u8,
+    w: usize,
+    h: usize,
     stride: usize,
-    i: usize,
-    first: usize,
-    last: usize,
-    order: &mut [[u8; u8::BITS as usize]; 64],
-    ctx: &mut [u8; 64],
 ) {
-    let mut have_top = i > first;
-
-    let mut offset = first + (i - first) * stride;
-
-    for ((ctx, order), j) in ctx
-        .iter_mut()
-        .zip(order.iter_mut())
-        .zip((last..=first).rev())
-    {
-        let have_left = j > 0;
-
-        assert!(have_left || have_top);
-
-        let mut mask = 0u8;
-        let mut o_idx = 0;
-        let mut add = |v: u8| {
-            assert!(v < u8::BITS as u8);
-            order[o_idx] = v;
-            o_idx += 1;
-            mask |= 1 << v;
-        };
-
-        if !have_left {
-            *ctx = 0;
-            add(pal_idx[offset - stride]);
-        } else if !have_top {
-            *ctx = 0;
-            add(pal_idx[offset - 1]);
-        } else {
-            let l = pal_idx[offset - 1];
-            let t = pal_idx[offset - stride];
-            let tl = pal_idx[offset - (stride + 1)];
-            let same_t_l = t == l;
-            let same_t_tl = t == tl;
-            let same_l_tl = l == tl;
-            let same_all = same_t_l & same_t_tl & same_l_tl;
-
-            if same_all {
-                *ctx = 4;
-                add(t);
-            } else if same_t_l {
-                *ctx = 3;
-                add(t);
-                add(tl);
-            } else if same_t_tl | same_l_tl {
-                *ctx = 2;
-                add(tl);
-                add(if same_t_tl { l } else { t });
-            } else {
-                *ctx = 1;
-                add(cmp::min(t, l));
-                add(cmp::max(t, l));
-                add(tl);
+    // All three neighbors lie on earlier diagonals. Resolve the color as
+    // soon as we decode its rank, without staging a separate order per pixel.
+    #[inline(always)]
+    fn diagonals(
+        pixels: &mut [u8],
+        w: usize,
+        h: usize,
+        stride: usize,
+        mut next: impl FnMut(u32) -> u8,
+    ) {
+        for i in 1..w + h - 1 {
+            let mut x = i.min(w - 1);
+            let last = (i + 1).saturating_sub(h);
+            let mut pos = x + (i - x) * stride;
+            if x == i {
+                pixels[pos] = next(PALETTE_EDGE[pixels[pos - 1] as usize]);
+                x -= 1;
+                pos += stride - 1;
+            }
+            while x >= last.max(1) {
+                let top = pixels[pos - stride] as usize;
+                let left = pixels[pos - 1] as usize;
+                let corner = pixels[pos - stride - 1] as usize;
+                let key = (top << 6) | (left << 3) | corner;
+                pixels[pos] = next(PALETTE_ORDER[key]);
+                x -= 1;
+                pos += stride - 1;
+            }
+            if last == 0 {
+                pixels[pos] = next(PALETTE_EDGE[pixels[pos - stride] as usize]);
             }
         }
-        for bit in 0..u8::BITS as u8 {
-            if mask & (1 << bit) == 0 {
-                order[o_idx] = bit;
-                o_idx += 1;
-            }
-        }
-        assert!(o_idx == u8::BITS as usize);
-        have_top = true;
-        offset += stride - 1;
+    }
+
+    pixels[0] = rav1d_msac_decode_uniform(msac, size.into()) as u8;
+    match size {
+        2 => diagonals(pixels, w, h, stride, |entry| {
+            // For one binary decision the threshold and CDF update are
+            // identical to adapt8 with n_symbols = 1. Rank 1 flips rank 0.
+            let binary = cdf[(entry >> 24) as usize].first_chunk_mut::<2>().unwrap();
+            (entry as u8 & 1) ^ rav1d_msac_decode_bool_adapt(msac, binary) as u8
+        }),
+        3 | 4 => diagonals(pixels, w, h, stride, |entry| {
+            let rank =
+                rav1d_msac_decode_symbol_adapt4(msac, &mut cdf[(entry >> 24) as usize], size - 1);
+            ((entry >> (3 * rank)) & 7) as u8
+        }),
+        _ => diagonals(pixels, w, h, stride, |entry| {
+            let rank =
+                rav1d_msac_decode_symbol_adapt8(msac, &mut cdf[(entry >> 24) as usize], size - 1);
+            ((entry >> (3 * rank)) & 7) as u8
+        }),
     }
 }
 
 fn read_pal_indices(
     ts_c: &mut Rav1dTileStateContext,
     pal_dsp: &Rav1dPalDSPContext,
-    scratch_pal: &mut ScratchPal,
     pal_tmp: &mut [u8],
     pal_idx: Option<&mut [u8]>, // if None, use pal_tmp instead of pal_idx
     pal_sz: u8,
@@ -643,26 +675,16 @@ fn read_pal_indices(
     let pli = pl as usize;
 
     let stride = bw4 * 4;
-    pal_tmp[0] = rav1d_msac_decode_uniform(&mut ts_c.msac, pal_sz as c_uint) as u8;
     let color_map_cdf = &mut ts_c.cdf.m.color_map[pli][pal_sz as usize - 2];
-    let ScratchPal {
-        pal_order: order,
-        pal_ctx: ctx,
-    } = scratch_pal;
-    for i in 1..4 * (w4 + h4) - 1 {
-        // top/left-to-bottom/right diagonals ("wave-front")
-        let first = cmp::min(i, w4 * 4 - 1);
-        let last = (i + 1).checked_sub(h4 * 4).unwrap_or(0);
-        order_palette(pal_tmp, stride, i, first, last, order, ctx);
-        for (m, j) in (last..=first).rev().enumerate() {
-            let color_idx = rav1d_msac_decode_symbol_adapt8(
-                &mut ts_c.msac,
-                &mut color_map_cdf[ctx[m] as usize],
-                pal_sz as u8 - 1,
-            ) as usize;
-            pal_tmp[(i - j) * stride + j] = order[m][color_idx];
-        }
-    }
+    decode_palette_map(
+        &mut ts_c.msac,
+        color_map_cdf,
+        pal_tmp,
+        pal_sz,
+        4 * w4,
+        4 * h4,
+        stride,
+    );
     // fill invisible edges and pack to 4-bit (2 pixels per byte)
     if bw4 > w4 {
         for y in 0..4 * h4 {
@@ -676,6 +698,163 @@ fn read_pal_indices(
     pal_dsp
         .pal_idx_finish
         .call(pal_idx, pal_tmp, bw4 * 4, bh4 * 4, w4 * 4, h4 * 4);
+}
+
+#[cfg(test)]
+mod palette_tests {
+    use super::*;
+    use crate::c_box::CRef;
+    use crate::msac::Rav1dMsacDSPContext;
+
+    // Reference implementation of the original two-pass diagonal sort.
+    fn order_palette(
+        pal_idx: &[u8],
+        stride: usize,
+        i: usize,
+        first: usize,
+        last: usize,
+        order: &mut [[u8; u8::BITS as usize]; 64],
+        ctx: &mut [u8; 64],
+    ) {
+        let mut have_top = i > first;
+
+        let mut offset = first + (i - first) * stride;
+
+        for ((ctx, order), j) in ctx
+            .iter_mut()
+            .zip(order.iter_mut())
+            .zip((last..=first).rev())
+        {
+            let have_left = j > 0;
+
+            assert!(have_left || have_top);
+
+            let mut mask = 0u8;
+            let mut o_idx = 0;
+            let mut add = |v: u8| {
+                assert!(v < u8::BITS as u8);
+                order[o_idx] = v;
+                o_idx += 1;
+                mask |= 1 << v;
+            };
+
+            if !have_left {
+                *ctx = 0;
+                add(pal_idx[offset - stride]);
+            } else if !have_top {
+                *ctx = 0;
+                add(pal_idx[offset - 1]);
+            } else {
+                let l = pal_idx[offset - 1];
+                let t = pal_idx[offset - stride];
+                let tl = pal_idx[offset - (stride + 1)];
+                let same_t_l = t == l;
+                let same_t_tl = t == tl;
+                let same_l_tl = l == tl;
+                let same_all = same_t_l & same_t_tl & same_l_tl;
+
+                if same_all {
+                    *ctx = 4;
+                    add(t);
+                } else if same_t_l {
+                    *ctx = 3;
+                    add(t);
+                    add(tl);
+                } else if same_t_tl | same_l_tl {
+                    *ctx = 2;
+                    add(tl);
+                    add(if same_t_tl { l } else { t });
+                } else {
+                    *ctx = 1;
+                    add(cmp::min(t, l));
+                    add(cmp::max(t, l));
+                    add(tl);
+                }
+            }
+            for bit in 0..u8::BITS as u8 {
+                if mask & (1 << bit) == 0 {
+                    order[o_idx] = bit;
+                    o_idx += 1;
+                }
+            }
+            assert!(o_idx == u8::BITS as usize);
+            have_top = true;
+            offset += stride - 1;
+        }
+    }
+
+    #[test]
+    fn palette_ranks_and_contexts_match_sort() {
+        let mut order = [[0; 8]; 64];
+        let mut ctx = [0; 64];
+        for (key, &entry) in PALETTE_ORDER.iter().enumerate() {
+            let top = (key >> 6) as u8;
+            let left = ((key >> 3) & 7) as u8;
+            let corner = (key & 7) as u8;
+            order_palette(&[corner, top, left, 0], 2, 2, 1, 1, &mut order, &mut ctx);
+            assert_eq!(entry >> 24, ctx[0] as u32);
+            for rank in 0..8 {
+                assert_eq!((entry >> (3 * rank)) & 7, order[0][rank] as u32);
+            }
+        }
+    }
+
+    #[test]
+    fn palette_decode_preserves_pixels_cdf_and_msac() {
+        let data: Box<[u8]> = (0..4096).map(|i| (i * 73 + i / 13) as u8).collect();
+        let data = CArc::wrap(CRef::Box(data)).unwrap();
+        let dsp = Rav1dMsacDSPContext::default();
+        for disable_update in [false, true] {
+            for size in 2..=8u8 {
+                for (w, h, stride) in [(4, 4, 4), (8, 16, 8), (28, 12, 32), (64, 64, 64)] {
+                    let mut s = MsacContext::new(data.clone(), disable_update, &dsp);
+                    let mut reference = MsacContext::new(data.clone(), disable_update, &dsp);
+                    let mut cdf = Align16([[0u16; 8]; 5]);
+                    for row in &mut cdf.0 {
+                        for rank in 1..size {
+                            row[rank as usize - 1] =
+                                (32768 - 32768 * rank as u32 / size as u32) as u16;
+                        }
+                    }
+                    let mut expected_cdf = cdf;
+                    let mut actual = [0xff; 4096];
+                    let mut expected = actual;
+                    decode_palette_map(&mut s, &mut cdf.0, &mut actual, size, w, h, stride);
+                    expected[0] = rav1d_msac_decode_uniform(&mut reference, size.into()) as u8;
+                    let mut order = [[0; 8]; 64];
+                    let mut ctx = [0; 64];
+                    for i in 1..w + h - 1 {
+                        let first = i.min(w - 1);
+                        let last = (i + 1).saturating_sub(h);
+                        order_palette(&expected, stride, i, first, last, &mut order, &mut ctx);
+                        for (m, x) in (last..=first).rev().enumerate() {
+                            let rank = rav1d_msac_decode_symbol_adapt8(
+                                &mut reference,
+                                &mut expected_cdf[ctx[m] as usize],
+                                size - 1,
+                            );
+                            expected[(i - x) * stride + x] = order[m][rank as usize];
+                        }
+                    }
+                    assert!(actual == expected, "{size} colors at {w}x{h}");
+                    // SIMD updates can also touch unused padding lanes. Compare
+                    // every probability and the count, the last active lane.
+                    for (actual, expected) in cdf.0.iter().zip(&expected_cdf.0) {
+                        assert_eq!(&actual[..size as usize], &expected[..size as usize]);
+                    }
+                    assert_eq!(
+                        (s.dif, s.rng, s.cnt, s.buf_index()),
+                        (
+                            reference.dif,
+                            reference.rng,
+                            reference.cnt,
+                            reference.buf_index()
+                        )
+                    );
+                }
+            }
+        }
+    }
 }
 
 struct VarTx {
@@ -1815,7 +1994,6 @@ fn decode_b<P: BlockPass>(
             read_pal_indices(
                 ts_c,
                 &c.dsp.pal,
-                scratch.levels_pal.pal_mut(),
                 &mut scratch.pal_idx_uv,
                 Some(pal_idx),
                 pal_sz[0],
@@ -1849,7 +2027,6 @@ fn decode_b<P: BlockPass>(
             read_pal_indices(
                 ts_c,
                 &c.dsp.pal,
-                scratch.levels_pal.pal_mut(),
                 &mut scratch.pal_idx_uv,
                 pal_idx,
                 pal_sz[1],

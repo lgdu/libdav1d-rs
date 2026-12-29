@@ -38,6 +38,14 @@ where
         }
     }
 
+    // For const table construction, where in_bounds() is unavailable.
+    pub(crate) const fn const_get(self) -> T
+    where
+        T: Copy,
+    {
+        self.0
+    }
+
     pub fn get(self) -> T {
         // SAFETY: Checked in `Self::new`.
         unsafe { assert_unchecked(self.in_bounds()) };

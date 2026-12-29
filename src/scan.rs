@@ -228,3 +228,60 @@ pub static DAV1D_SCANS: [&'static [Scan]; TxfmSize::COUNT] = [
     &SCAN_16X32.0,
     &SCAN_32X16.0,
 ];
+
+// A coefficient index needs ten bits. Put its 2D entropy context offset
+// in the same word, avoiding a dependent lookup for every AC symbol.
+#[derive(Clone, Copy)]
+pub(crate) struct ScanEntry(u16);
+
+impl ScanEntry {
+    #[inline]
+    pub fn rc(self) -> u16 {
+        self.0 & 1023
+    }
+
+    #[inline]
+    pub fn context(self) -> u8 {
+        ((self.0 >> 10) & 31) as u8
+    }
+}
+
+// Some transforms share a scan but have different context shapes, e.g.
+// 32x32 and 64x32. Generate entries for the actual transform, in scan order.
+pub(crate) fn scan_with_context(tx: TxfmSize) -> &'static [ScanEntry] {
+    use crate::tables::{DAV1D_LO_CTX_OFFSETS, DAV1D_TXFM_DIMENSIONS};
+    const START: [usize; TxfmSize::COUNT + 1] = {
+        let mut start = [0; TxfmSize::COUNT + 1];
+        let mut t = 0;
+        while t < TxfmSize::COUNT {
+            start[t + 1] = start[t] + DAV1D_SCANS[t].len();
+            t += 1;
+        }
+        start
+    };
+    const LEN: usize = START[TxfmSize::COUNT];
+    static ENTRIES: [ScanEntry; LEN] = {
+        let mut entries = [ScanEntry(0); LEN];
+        let mut t = 0;
+        while t < TxfmSize::COUNT {
+            let shape = if !TxfmSize::from_repr(t).unwrap().is_rect() {
+                0
+            } else {
+                1 + (t & 1)
+            };
+            let lh = DAV1D_TXFM_DIMENSIONS[t].lh;
+            let stride = if lh < 3 { 4 << lh } else { 32 };
+            let mut i = 0;
+            while i < DAV1D_SCANS[t].len() {
+                let rc = DAV1D_SCANS[t][i].const_get() as usize;
+                let offset = DAV1D_LO_CTX_OFFSETS[shape][rc % stride][rc / stride].const_get();
+                entries[START[t] + i] = ScanEntry(rc as u16 | ((offset as u16) << 10));
+                i += 1;
+            }
+            t += 1;
+        }
+        entries
+    };
+    let t = tx as usize;
+    &ENTRIES[START[t]..START[t + 1]]
+}

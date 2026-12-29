@@ -41,15 +41,16 @@ use crate::msac::{
 };
 use crate::picture::Rav1dThreadPicture;
 use crate::pixels::Pixels as _;
-use crate::scan::DAV1D_SCANS;
+use crate::scan::scan_with_context;
 use crate::strided::Strided as _;
 use crate::tables::{
-    LoCtxOffset, TxfmInfo, DAV1D_FILTER_2D, DAV1D_FILTER_MODE_TO_Y_MODE, DAV1D_LO_CTX_OFFSETS,
-    DAV1D_SKIP_CTX, DAV1D_TXFM_DIMENSIONS, DAV1D_TXTP_FROM_UVMODE, DAV1D_TX_TYPES_PER_SET,
-    DAV1D_TX_TYPE_CLASS,
+    TxfmInfo, DAV1D_FILTER_2D, DAV1D_FILTER_MODE_TO_Y_MODE, DAV1D_SKIP_CTX, DAV1D_TXFM_DIMENSIONS,
+    DAV1D_TXTP_FROM_UVMODE, DAV1D_TX_TYPES_PER_SET, DAV1D_TX_TYPE_CLASS,
 };
 use crate::wedge::{DAV1D_II_MASKS, DAV1D_WEDGE_MASKS};
 use crate::with_offset::WithOffset;
+#[cfg(test)]
+use crate::{scan::DAV1D_SCANS, tables::DAV1D_LO_CTX_OFFSETS};
 
 impl Bxy {
     pub fn debug_block_info(&self) -> bool {
@@ -430,37 +431,14 @@ fn get_dc_sign_ctx(tx: TxfmSize, a: &[u8], l: &[u8]) -> c_uint {
 /// whereas the spec has the array being 42 elements.
 type LoCdfIndex = InRange<usize, 0, 40>;
 
-// A 2D scan already yields the linear coefficient index x * stride + y.
-// Lay out the context offsets in the same order for each possible stride.
-// This removes the coordinate conversion and a variable shift from each AC
-// symbol. Only the reachable prefix of each row is used.
-static LO_CTX_BY_RC: [[[LoCtxOffset; 1024]; 4]; 3] = {
-    let mut result = [[[LoCtxOffset::const_new(0); 1024]; 4]; 3];
-    let mut shape = 0;
-    while shape < 3 {
-        let mut slh = 0;
-        while slh < 4 {
-            let stride = 4 << slh;
-            let mut rc = 0;
-            while rc < 32 * stride {
-                result[shape][slh][rc] = DAV1D_LO_CTX_OFFSETS[shape][rc % stride][rc / stride];
-                rc += 1;
-            }
-            slh += 1;
-        }
-        shape += 1;
-    }
-    result
-};
-
 // Specialize for the caller's 1D or 2D layout and keep hi_mag in registers.
 #[inline(always)]
 fn get_lo_ctx(
     levels: &[u8; 32 * 34],
     pos: usize,
     hi_mag: &mut u32,
-    ctx_offsets: Option<&[LoCtxOffset; 1024]>,
-    y: u8,
+    two_d: bool,
+    context_or_y: u8,
     stride: u8,
 ) -> LoCdfIndex {
     // Index the fixed-size array directly. A 2D scan position fits in 10 bits
@@ -469,12 +447,12 @@ fn get_lo_ctx(
     let stride = stride as usize;
     let level = |delta: usize| levels[pos + delta] as u32;
     let first = level(1) + level(stride);
-    let (offset, extra) = if let Some(offsets) = ctx_offsets {
+    let (offset, extra) = if two_d {
         *hi_mag = first + level(stride + 1);
-        (offsets[pos].get(), level(2) + level(stride * 2))
+        (context_or_y, level(2) + level(stride * 2))
     } else {
         *hi_mag = first + level(2);
-        (26 + y.min(2) * 5, level(3) + level(4))
+        (26 + context_or_y.min(2) * 5, level(3) + level(4))
     };
     // Saturating after rounding also covers the old mag > 512 special case.
     // Offset <= 36, so the result is in 0..=40.
@@ -489,25 +467,99 @@ fn near_dc_2d(rc: u16, stride: u8) -> bool {
     rc & !(stride as u16 | 1) == 0
 }
 
+#[inline(always)]
+fn link_ac(next: &mut u16, rc: u16, tok: u8) -> u16 {
+    let value = if tok == 0 {
+        0
+    } else {
+        (tok as u16) << 11 | *next
+    };
+    *next = if tok == 0 { *next } else { rc };
+    value
+}
+
+#[inline(always)]
+fn dc_hi_ctx(mag: u8) -> usize {
+    ((mag + 1) >> 1).min(6) as usize
+}
+
+#[test]
+fn short_2d_scans_match_full_contexts_and_links() {
+    let level = |tok: u8| tok + (tok.min(3) << 6);
+    for (tx, scan) in DAV1D_SCANS.iter().enumerate() {
+        let packed = scan_with_context(TxfmSize::from_repr(tx).unwrap());
+        let slh = DAV1D_TXFM_DIMENSIONS[tx].lh.min(3) as usize;
+        let stride = 4usize << slh;
+        let first = scan[1].get();
+        let second = scan[2].get();
+        assert_eq!(first.min(second), 1);
+        assert_eq!(first.max(second) as usize, stride);
+        assert!(near_dc_2d(first, stride as u8) && near_dc_2d(second, stride as u8));
+
+        let full_dc_ctx = |levels: &[u8; 32 * 34]| {
+            let sum =
+                u32::from(levels[1]) + u32::from(levels[stride]) + u32::from(levels[stride + 1]);
+            (((sum & 63) + 1) >> 1).min(6) as usize
+        };
+        let mut levels = [0; 32 * 34];
+        for last_tok in 1..=15u8 {
+            levels[first as usize] = level(last_tok);
+            levels[second as usize] = 0;
+            assert_eq!(dc_hi_ctx(last_tok), full_dc_ctx(&levels));
+
+            levels[first as usize] = 0;
+            levels[second as usize] = level(last_tok);
+            let mut mag = 0;
+            let ctx = get_lo_ctx(
+                &levels,
+                first as usize,
+                &mut mag,
+                true,
+                packed[1].context(),
+                stride as u8,
+            );
+            assert_eq!((ctx.get(), mag), (packed[1].context() as usize, 0));
+            for first_tok in 0..=15u8 {
+                levels[first as usize] = level(first_tok);
+                assert_eq!(dc_hi_ctx(first_tok + last_tok), full_dc_ctx(&levels));
+                let mut next = second;
+                let value = link_ac(&mut next, first, first_tok);
+                if first_tok == 0 {
+                    assert_eq!((next, value), (second, 0));
+                } else {
+                    assert_eq!(
+                        (next, value >> 11, value & 0x3ff),
+                        (first, first_tok as u16, second)
+                    );
+                }
+            }
+        }
+    }
+}
+
 #[test]
 fn coefficient_contexts_match_coordinate_lookup() {
     let levels: [u8; 32 * 34] = array::from_fn(|i| (i * 113 + i / 4) as u8);
     let bin = |mag: u32| if mag > 512 { 4 } else { (mag + 64) >> 7 };
-    for (shape, offsets) in DAV1D_LO_CTX_OFFSETS.iter().enumerate() {
-        for slh in 0..4 {
-            let stride = 4 << slh;
-            for pos in 0..32 * stride {
-                let (x, y) = (pos / stride, pos % stride);
-                let level = |d: usize| levels[pos + d] as u32;
-                let hi = level(1) + level(stride) + level(stride + 1);
-                let lo = hi + level(2) + level(2 * stride);
-                let expected = offsets[y][x].get() as u32 + bin(lo);
-                let mut mag = 0;
-                let table = &LO_CTX_BY_RC[shape][slh];
-                let ctx = get_lo_ctx(&levels, pos, &mut mag, Some(table), 0, stride as u8);
-                assert_eq!((mag, ctx.get()), (hi, expected as usize));
-                assert_eq!(near_dc_2d(pos as u16, stride as u8), (x | y) <= 1);
-            }
+    for (t, scan) in DAV1D_SCANS.iter().enumerate() {
+        let tx = TxfmSize::from_repr(t).unwrap();
+        let rect = tx.is_rect() as usize;
+        let offsets = &DAV1D_LO_CTX_OFFSETS[rect + (t & rect)];
+        let stride = 4 << DAV1D_TXFM_DIMENSIONS[t].lh.min(3);
+        let entries = scan_with_context(tx);
+        assert_eq!(scan.len(), entries.len());
+        for (raw, entry) in scan.iter().zip(entries) {
+            assert_eq!(raw.get(), entry.rc());
+            let pos = raw.get() as usize;
+            let (x, y) = (pos / stride, pos % stride);
+            let level = |d: usize| levels[pos + d] as u32;
+            let hi = level(1) + level(stride) + level(stride + 1);
+            let lo = hi + level(2) + level(2 * stride);
+            let expected = offsets[y][x].get() as u32 + bin(lo);
+            let mut mag = 0;
+            let ctx = get_lo_ctx(&levels, pos, &mut mag, true, entry.context(), stride as u8);
+            assert_eq!((mag, ctx.get()), (hi, expected as usize));
+            assert_eq!(near_dc_2d(pos as u16, stride as u8), (x | y) <= 1);
         }
     }
     for y in 0..32 {
@@ -516,7 +568,7 @@ fn coefficient_contexts_match_coordinate_lookup() {
         let lo = hi + level(3) + level(4);
         let offset = if y > 1 { 36 } else { 26 + y * 5 };
         let mut mag = 0;
-        let ctx = get_lo_ctx(&levels, y, &mut mag, None, y as u8, 16);
+        let ctx = get_lo_ctx(&levels, y, &mut mag, false, y as u8, 16);
         assert_eq!((mag, ctx.get()), (hi, offset + bin(lo) as usize));
     }
 }
@@ -795,8 +847,6 @@ fn decode_coefs<BD: BitDepth>(
         let hi_cdf = &mut ts_c.cdf.coef.br_tok[cmp::min(t_dim.ctx, 3) as usize][chroma];
 
         let lo_cdf = &mut ts_c.cdf.coef.base_tok[t_dim.ctx as usize][chroma];
-        let levels = scratch.inter_intra_mut().levels_pal.levels_mut();
-
         let slw = cmp::min(t_dim.lw, TxfmSize::S32x32 as u8);
         let slh = cmp::min(t_dim.lh, TxfmSize::S32x32 as u8);
         let tx2dszctx = slw + slh;
@@ -810,20 +860,41 @@ fn decode_coefs<BD: BitDepth>(
         let mut level_tok = tok * 0x41;
         let mut mag = 0;
 
-        let lo_ctx_offsets;
         let scan;
         let stride;
         match tx_class {
             TxClass::TwoD => {
-                let is_rect = tx.is_rect() as usize;
-                let shape = is_rect + (tx as usize & is_rect);
-                lo_ctx_offsets = Some(&LO_CTX_BY_RC[shape][slh as usize]);
-                scan = &DAV1D_SCANS[tx as usize][..=eob as usize];
+                scan = &scan_with_context(tx)[..=eob as usize];
+                // The first two ACs are (1, 0) and (0, 1) in either order.
+                // Both use high context 7, and only their token sum affects
+                // the DC high context. No levels buffer is needed.
+                if eob <= 2 && !dbg {
+                    let mut rc = scan[eob as usize].rc();
+                    if eob_tok == 2 {
+                        tok = rav1d_msac_decode_hi_tok(&mut ts_c.msac, &mut hi_cdf[7]);
+                    }
+                    cf.set(rc, (tok as u16) << 11);
+                    let mut sum = tok;
+                    if eob == 2 {
+                        let first = scan[1].rc();
+                        let cdf = &mut lo_cdf[scan[1].context() as usize];
+                        let mut first_tok = rav1d_msac_decode_symbol_adapt4(&mut ts_c.msac, cdf, 3);
+                        if first_tok == 3 {
+                            first_tok = rav1d_msac_decode_hi_tok(&mut ts_c.msac, &mut hi_cdf[7]);
+                        }
+                        cf.set(first, link_ac(&mut rc, first, first_tok));
+                        sum += first_tok;
+                    }
+                    let mut dc = rav1d_msac_decode_symbol_adapt4(&mut ts_c.msac, &mut lo_cdf[0], 3);
+                    if dc == 3 {
+                        dc = rav1d_msac_decode_hi_tok(&mut ts_c.msac, &mut hi_cdf[dc_hi_ctx(sum)]);
+                    }
+                    return (rc, dc as u32);
+                }
                 stride = 4 << slh;
                 assert!(stride <= 32); // slh <= 3, also bounds the last neighbour.
             }
             TxClass::H | TxClass::V => {
-                lo_ctx_offsets = None;
                 scan = &[];
                 stride = 16;
             }
@@ -899,12 +970,13 @@ fn decode_coefs<BD: BitDepth>(
         //
         // The value of `end` is known statically to not exceed the size of `levels`,
         // so there's also no bounds check.
+        let levels = scratch.inter_intra_mut().levels_pal.levels_mut();
         levels[..end].fill(0);
 
         let position = |i: usize| match tx_class {
             TxClass::TwoD => {
-                let rc = scan[i].get();
-                (rc, rc as usize, 0)
+                let entry = scan[i];
+                (entry.rc(), entry.rc() as usize, entry.context())
             }
             TxClass::H | TxClass::V => {
                 let x = i as u8 & mask;
@@ -951,8 +1023,15 @@ fn decode_coefs<BD: BitDepth>(
         levels[level_off] = level_tok as u8;
 
         for i in (1..eob as usize).rev() {
-            let (rc_i, level_off, y) = position(i);
-            let lo_ctx = get_lo_ctx(levels, level_off, &mut mag, lo_ctx_offsets, y, stride);
+            let (rc_i, level_off, context_or_y) = position(i);
+            let lo_ctx = get_lo_ctx(
+                levels,
+                level_off,
+                &mut mag,
+                tx_class == TxClass::TwoD,
+                context_or_y,
+                stride,
+            );
             tok = rav1d_msac_decode_symbol_adapt4(&mut ts_c.msac, &mut lo_cdf[lo_ctx.get()], 3);
             if dbg {
                 println!(
@@ -962,7 +1041,7 @@ fn decode_coefs<BD: BitDepth>(
             }
             if tok == 3 {
                 let mag = mag as u8 & 63;
-                ctx = if near_dc(rc_i, y) { 7 } else { 14 } + ((mag + 1) >> 1).min(6);
+                ctx = if near_dc(rc_i, context_or_y) { 7 } else { 14 } + ((mag + 1) >> 1).min(6);
                 tok = rav1d_msac_decode_hi_tok(&mut ts_c.msac, &mut hi_cdf[ctx as usize]);
                 if dbg {
                     println!(
@@ -983,16 +1062,14 @@ fn decode_coefs<BD: BitDepth>(
                 // A zero token leaves the nonzero list unchanged. For 1 and 2,
                 // encode the token above the link to the previous coefficient.
                 levels[level_off] = tok * 0x41;
-                let value = if tok == 0 { 0 } else { (tok as u16) << 11 | rc };
-                cf.set(rc_i, value);
-                rc = if tok == 0 { rc } else { rc_i };
+                cf.set(rc_i, link_ac(&mut rc, rc_i, tok));
             }
         }
         // dc
         let lo_ctx = if tx_class == TxClass::TwoD {
             0
         } else {
-            get_lo_ctx(levels, 0, &mut mag, lo_ctx_offsets, 0, stride).get()
+            get_lo_ctx(levels, 0, &mut mag, false, 0, stride).get()
         };
         let mut dc_tok =
             rav1d_msac_decode_symbol_adapt4(&mut ts_c.msac, &mut lo_cdf[lo_ctx], 3) as c_uint;
@@ -1009,8 +1086,8 @@ fn decode_coefs<BD: BitDepth>(
                     + levels[1 * stride as usize + 1] as c_uint;
             }
             let mag = mag as u8 & 63;
-            ctx = if mag > 12 { 6 } else { (mag + 1) >> 1 };
-            dc_tok = rav1d_msac_decode_hi_tok(&mut ts_c.msac, &mut hi_cdf[ctx as usize]) as c_uint;
+            dc_tok =
+                rav1d_msac_decode_hi_tok(&mut ts_c.msac, &mut hi_cdf[dc_hi_ctx(mag)]) as c_uint;
             if dbg {
                 println!(
                     "Post-dc_hi_tok[{}][{}][0][{}]: r={}",
@@ -1796,9 +1873,31 @@ fn mc_chroma<BD: BitDepth>(
     filter: Filter2d,
 ) -> Result<(), ()> {
     let data = &f.cur.data.as_ref().unwrap().data;
-    let dst = [1, 2].map(|pl| MaybeTempPixels::NonTemp {
-        dst: data[pl].with_offset::<BD>() + offset,
-    });
+    let dst = [1, 2].map(|pl| data[pl].with_offset::<BD>() + offset);
+    // Split chroma can have four different MVs in one 4x4. Check the
+    // current sub-rectangle independently, retaining its own phase/filter.
+    let r = &f.refp[refidx].p;
+    let p = &f.cur.p;
+    if p.layout == Rav1dPixelLayout::I420 && r.p.w == p.w && r.p.h == p.h {
+        let x = translation_axis(bx * 4, bw4 * 4, p.w, mv.x, 1);
+        let y = translation_axis(by * 4, bh4 * 4, p.h, mv.y, 1);
+        if let (Some(x), Some(y)) = (x, y) {
+            put_chroma_translation::<BD>(
+                f,
+                dst,
+                &r.data.as_ref().unwrap().data,
+                x >> 1,
+                y >> 1,
+                bw4 * 2,
+                bh4 * 2,
+                mv.x as i32 & 15,
+                mv.y as i32 & 15,
+                filter,
+            );
+            return Ok(());
+        }
+    }
+    let dst = dst.map(|dst| MaybeTempPixels::NonTemp { dst });
     mc_planes::<BD, 2>(
         f,
         emu_edge,
@@ -2065,12 +2164,14 @@ fn obmc_predict<BD: BitDepth, const N: usize, const TOP: bool>(
     Ok(())
 }
 
-// N = 1 for luma or 2 for the two chroma planes. Each neighbor is
-// visited once per grid. The overlap buffer is reused after each blend.
-fn obmc<BD: BitDepth, const N: usize>(
+// Once the base prediction is ready on all planes, visit the motion grid
+// only once. The fallback can also submit luma and chroma separately. Keep
+// top-before-left order on each plane and reuse lap after every blend.
+fn obmc<BD: BitDepth>(
     f: &Rav1dFrameData,
     t: &mut Rav1dTaskContext,
-    dst: [Rav1dPictureDataComponentOffset; N],
+    luma: Option<Rav1dPictureDataComponentOffset>,
+    chroma: Option<[Rav1dPictureDataComponentOffset; 2]>,
     b_dim: &[u8; 4],
     bx4: c_int,
     by4: c_int,
@@ -2081,15 +2182,15 @@ fn obmc<BD: BitDepth, const N: usize>(
     let r = &t.rt.r[(t.b.y as usize & 31) + 5 - 1..];
     let scratch = t.scratch.inter_mut();
     let lap = scratch.lap_inter.lap_mut::<BD>();
-    let ss_ver = (N == 2 && f.cur.p.layout == Rav1dPixelLayout::I420) as c_int;
-    let ss_hor = (N == 2 && f.cur.p.layout != Rav1dPixelLayout::I444) as c_int;
+    let ss_ver = (f.cur.p.layout == Rav1dPixelLayout::I420) as c_int;
+    let ss_hor = (f.cur.p.layout != Rav1dPixelLayout::I444) as c_int;
     let h_mul = 4 >> ss_hor;
     let v_mul = 4 >> ss_ver;
     let ts = &f.ts[t.ts];
 
-    if t.b.y > ts.tiling.row_start
-        && (N == 1 || b_dim[0] as c_int * h_mul + b_dim[1] as c_int * v_mul >= 16)
-    {
+    // In particular, an 8x8 block in 4:2:0 has only a top luma overlap.
+    let top_chroma = chroma.filter(|_| b_dim[0] as c_int * h_mul + b_dim[1] as c_int * v_mul >= 16);
+    if t.b.y > ts.tiling.row_start && (luma.is_some() || top_chroma.is_some()) {
         let mut i = 0;
         let mut x = 0;
         while x < w4 && i < cmp::min(b_dim[2], 4) {
@@ -2109,23 +2210,42 @@ fn obmc<BD: BitDepth, const N: usize>(
                 let filter = DAV1D_FILTER_2D
                     [*f.a[t.a].filter[1].index((bx4 + x + 1) as usize) as usize]
                     [*f.a[t.a].filter[0].index((bx4 + x + 1) as usize) as usize];
-                obmc_predict::<BD, N, true>(
-                    f,
-                    &mut scratch.emu_edge,
-                    lap,
-                    dst.map(|d| d + (x * h_mul) as usize),
-                    Bxy {
-                        x: t.b.x + x,
-                        y: t.b.y,
-                    },
-                    ow4.into(),
-                    oh4.into(),
-                    ss_hor,
-                    ss_ver,
-                    idx,
-                    a_r.mv.mv[0],
-                    filter,
-                )?;
+                let pos = Bxy {
+                    x: t.b.x + x,
+                    y: t.b.y,
+                };
+                if let Some(d) = luma {
+                    obmc_predict::<BD, 1, true>(
+                        f,
+                        &mut scratch.emu_edge,
+                        lap,
+                        [d + (x * 4) as usize],
+                        pos,
+                        ow4.into(),
+                        oh4.into(),
+                        0,
+                        0,
+                        idx,
+                        a_r.mv.mv[0],
+                        filter,
+                    )?;
+                }
+                if let Some(uv) = top_chroma {
+                    obmc_predict::<BD, 2, true>(
+                        f,
+                        &mut scratch.emu_edge,
+                        lap,
+                        uv.map(|d| d + (x * h_mul) as usize),
+                        pos,
+                        ow4.into(),
+                        oh4.into(),
+                        ss_hor,
+                        ss_ver,
+                        idx,
+                        a_r.mv.mv[0],
+                        filter,
+                    )?;
+                }
                 i += 1;
             }
             x += step4 as c_int;
@@ -2151,23 +2271,42 @@ fn obmc<BD: BitDepth, const N: usize>(
                 let idx = l_r.r#ref.r#ref[0] as usize - 1;
                 let filter = DAV1D_FILTER_2D[*t.l.filter[1].index((by4 + y + 1) as usize) as usize]
                     [*t.l.filter[0].index((by4 + y + 1) as usize) as usize];
-                obmc_predict::<BD, N, false>(
-                    f,
-                    &mut scratch.emu_edge,
-                    lap,
-                    dst.map(|d| d + (y * v_mul) as isize * d.pixel_stride::<BD>()),
-                    Bxy {
-                        x: t.b.x,
-                        y: t.b.y + y,
-                    },
-                    ow4.into(),
-                    oh4.into(),
-                    ss_hor,
-                    ss_ver,
-                    idx,
-                    l_r.mv.mv[0],
-                    filter,
-                )?;
+                let pos = Bxy {
+                    x: t.b.x,
+                    y: t.b.y + y,
+                };
+                if let Some(d) = luma {
+                    obmc_predict::<BD, 1, false>(
+                        f,
+                        &mut scratch.emu_edge,
+                        lap,
+                        [d + (y * 4) as isize * d.pixel_stride::<BD>()],
+                        pos,
+                        ow4.into(),
+                        oh4.into(),
+                        0,
+                        0,
+                        idx,
+                        l_r.mv.mv[0],
+                        filter,
+                    )?;
+                }
+                if let Some(uv) = chroma {
+                    obmc_predict::<BD, 2, false>(
+                        f,
+                        &mut scratch.emu_edge,
+                        lap,
+                        uv.map(|d| d + (y * v_mul) as isize * d.pixel_stride::<BD>()),
+                        pos,
+                        ow4.into(),
+                        oh4.into(),
+                        ss_hor,
+                        ss_ver,
+                        idx,
+                        l_r.mv.mv[0],
+                        filter,
+                    )?;
+                }
                 i += 1;
             }
             y += step4 as c_int;
@@ -2968,6 +3107,35 @@ fn translation_axis(origin: i32, len: i32, frame: i32, mv: i16, sub: i32) -> Opt
     (start >= 3 * margin && start + len + 4 * margin <= frame).then_some(start)
 }
 
+// The two chroma components of a picture share a stride (also for
+// custom allocators). Resolve the source offset and select the DSP once
+// for the pair. A zero phase goes straight to the bilinear copy kernel.
+#[inline]
+fn put_chroma_translation<BD: BitDepth>(
+    f: &Rav1dFrameData,
+    dst: [Rav1dPictureDataComponentOffset; 2],
+    src: &[Rav1dPictureDataComponent; 3],
+    x: i32,
+    y: i32,
+    w: i32,
+    h: i32,
+    mx: i32,
+    my: i32,
+    filter: Filter2d,
+) {
+    let offset = x as isize + y as isize * src[1].pixel_stride::<BD>();
+    let filter = if mx | my == 0 {
+        Filter2d::Bilinear
+    } else {
+        filter
+    };
+    let put = &f.dsp.mc.mc[filter];
+    let bd = BD::from_c(f.bitdepth_max);
+    for (d, pl) in dst.into_iter().zip(1..3) {
+        put.call::<BD>(d, src[pl].with_offset::<BD>() + offset, w, h, mx, my, bd);
+    }
+}
+
 // Unscaled single-reference translation. OBMC blends the neighbors afterwards.
 // Sub-8x8 blocks that share a chroma predictor keep the split MC path.
 fn try_translation<BD: BitDepth>(
@@ -2976,6 +3144,8 @@ fn try_translation<BD: BitDepth>(
     inter: &Av1BlockInter,
     w: i32,
     h: i32,
+    y_dst: Rav1dPictureDataComponentOffset,
+    uvdstoff: isize,
     has_uv: bool,
 ) -> bool {
     let p = &f.cur.p;
@@ -2993,34 +3163,44 @@ fn try_translation<BD: BitDepth>(
     let Some(ry) = translation_axis(y, h, p.h, mv.y, sy) else {
         return false;
     };
-    let bd = BD::from_c(f.bitdepth_max);
-    let dst = &f.cur.data.as_ref().unwrap().data;
     let src = &r.data.as_ref().unwrap().data;
-    let filter = if mv == Mv::ZERO {
+    let s = src[0].with_offset::<BD>();
+    let s = s + rx as isize + ry as isize * s.pixel_stride::<BD>();
+    let mx = (mv.x as i32) << 1 & 15;
+    let my = (mv.y as i32) << 1 & 15;
+    let filter = if mx | my == 0 {
         Filter2d::Bilinear
     } else {
         inter.filter2d
     };
-    for pl in 0..if has_uv { 3 } else { 1 } {
-        let (sx, sy) = if pl == 0 { (0, 0) } else { (sx, sy) };
-        let d = dst[pl].with_offset::<BD>();
-        let s = src[pl].with_offset::<BD>();
-        let d = d + (x >> sx) as isize + (y >> sy) as isize * d.pixel_stride::<BD>();
-        let s = s + (rx >> sx) as isize + (ry >> sy) as isize * s.pixel_stride::<BD>();
-        // Convert eighth-pixel motion to sixteenths of a plane sample.
-        let mx = (mv.x as i32) << (1 - sx) & 15;
-        let my = (mv.y as i32) << (1 - sy) & 15;
-        f.dsp.mc.mc[filter].call::<BD>(d, s, w >> sx, h >> sy, mx, my, bd);
+    f.dsp.mc.mc[filter].call::<BD>(y_dst, s, w, h, mx, my, BD::from_c(f.bitdepth_max));
+    if has_uv {
+        // A whole-pixel luma displacement may still need chroma interpolation.
+        let dst = &f.cur.data.as_ref().unwrap().data;
+        put_chroma_translation::<BD>(
+            f,
+            [1, 2].map(|pl| dst[pl].with_offset::<BD>() + uvdstoff),
+            src,
+            rx >> sx,
+            ry >> sy,
+            w >> sx,
+            h >> sy,
+            (mv.x as i32) << (1 - sx) & 15,
+            (mv.y as i32) << (1 - sy) & 15,
+            inter.filter2d,
+        );
     }
     true
 }
 
-pub(crate) fn rav1d_recon_b_inter<BD: BitDepth>(
+// Keep scaled, warped, intrabc and other compound modes off the common
+// translation/average path, which frequently has no residuals at all.
+#[inline(never)]
+fn predict_inter_fallback<BD: BitDepth>(
     f: &Rav1dFrameData,
     t: &mut Rav1dTaskContext,
-    mut ts_c: Option<&mut Rav1dTileStateContext>,
     bs: BlockSize,
-    b: &Av1Block,
+    has_chroma: bool,
     inter: &Av1BlockInter,
 ) -> Result<(), ()> {
     let bd = BD::from_c(f.bitdepth_max);
@@ -3031,16 +3211,11 @@ pub(crate) fn rav1d_recon_b_inter<BD: BitDepth>(
     let by4 = t.b.y & 31;
     let ss_ver = (f.cur.p.layout == Rav1dPixelLayout::I420) as c_int;
     let ss_hor = (f.cur.p.layout != Rav1dPixelLayout::I444) as c_int;
-    let cbx4 = bx4 >> ss_hor;
-    let cby4 = by4 >> ss_ver;
     let b_dim = bs.dimensions();
     let bw4 = b_dim[0] as c_int;
     let bh4 = b_dim[1] as c_int;
     let w4 = cmp::min(bw4, f.bw - t.b.x);
     let h4 = cmp::min(bh4, f.bh - t.b.y);
-    let has_chroma = f.cur.p.layout != Rav1dPixelLayout::I400
-        && (bw4 > ss_hor || t.b.x & 1 != 0)
-        && (bh4 > ss_ver || t.b.y & 1 != 0);
     let chr_layout_idx = if f.cur.p.layout == Rav1dPixelLayout::I400 {
         Rav1dPixelLayout::I400
     } else {
@@ -3057,7 +3232,7 @@ pub(crate) fn rav1d_recon_b_inter<BD: BitDepth>(
     let cbh4 = bh4 + ss_ver >> ss_ver;
     let cbw4 = bw4 + ss_hor >> ss_hor;
     let y_dst = &cur_data[0];
-    let mut y_dst = y_dst.with_offset::<BD>()
+    let y_dst = y_dst.with_offset::<BD>()
         + 4 * (t.b.y as isize * y_dst.pixel_stride::<BD>() + t.b.x as isize);
     let uvdstoff = 4
         * ((t.b.x >> ss_hor) as isize + (t.b.y >> ss_ver) as isize * BD::pxstride(f.cur.stride[1]));
@@ -3102,33 +3277,6 @@ pub(crate) fn rav1d_recon_b_inter<BD: BitDepth>(
                 )?;
             }
         }
-    } else if inter.comp_type.is_none()
-        && inter.motion_mode != MotionMode::Warp
-        && inter.interintra_type.is_none()
-        && (!has_chroma || bw4 >= 2 && bh4 >= 2)
-        && (inter.inter_mode != GLOBALMV || f.gmv_warp_allowed[inter.r#ref[0] as usize] == 0)
-        && try_translation::<BD>(f, t.b, inter, bw4 * 4, bh4 * 4, has_chroma)
-    {
-        if inter.motion_mode == MotionMode::Obmc {
-            obmc::<BD, 1>(f, t, [y_dst], b_dim, bx4, by4, w4, h4)?;
-            if has_chroma {
-                obmc::<BD, 2>(
-                    f,
-                    t,
-                    [1, 2].map(|p| cur_data[p].with_offset::<BD>() + uvdstoff),
-                    b_dim,
-                    bx4,
-                    by4,
-                    w4,
-                    h4,
-                )?;
-            }
-        }
-        t.tl_4x4_filter = inter.filter2d;
-    } else if inter.comp_type == Some(CompInterType::Avg)
-        && crate::mc::compound::try_avg::<BD>(f, t.b, inter, bw4 * 4, bh4 * 4)
-    {
-        // All planes predicted directly. Continue with residuals below.
     } else if let Some(comp_inter_type) = inter.comp_type {
         let filter_2d = inter.filter2d;
         // Maximum super block size is 128x128
@@ -3353,7 +3501,7 @@ pub(crate) fn rav1d_recon_b_inter<BD: BitDepth>(
                 filter_2d,
             )?;
             if inter.motion_mode == MotionMode::Obmc {
-                obmc::<BD, 1>(f, t, [y_dst], b_dim, bx4, by4, w4, h4)?;
+                obmc::<BD>(f, t, Some(y_dst), None, b_dim, bx4, by4, w4, h4)?;
             }
         }
         if let Some(interintra_type) = inter.interintra_type {
@@ -3562,10 +3710,11 @@ pub(crate) fn rav1d_recon_b_inter<BD: BitDepth>(
                         filter_2d,
                     )?;
                     if inter.motion_mode == MotionMode::Obmc {
-                        obmc::<BD, 2>(
+                        obmc::<BD>(
                             f,
                             t,
-                            [1, 2].map(|p| cur_data[p].with_offset::<BD>() + uvdstoff),
+                            None,
+                            Some([1, 2].map(|p| cur_data[p].with_offset::<BD>() + uvdstoff)),
                             b_dim,
                             bx4,
                             by4,
@@ -3654,6 +3803,67 @@ pub(crate) fn rav1d_recon_b_inter<BD: BitDepth>(
             }
         }
         t.tl_4x4_filter = filter_2d;
+    }
+
+    Ok(())
+}
+
+pub(crate) fn rav1d_recon_b_inter<BD: BitDepth>(
+    f: &Rav1dFrameData,
+    t: &mut Rav1dTaskContext,
+    mut ts_c: Option<&mut Rav1dTileStateContext>,
+    bs: BlockSize,
+    b: &Av1Block,
+    inter: &Av1BlockInter,
+) -> Result<(), ()> {
+    let bd = BD::from_c(f.bitdepth_max);
+    let cur_data = &f.cur.data.as_ref().unwrap().data;
+
+    let ts = &f.ts[t.ts];
+    let bx4 = t.b.x & 31;
+    let by4 = t.b.y & 31;
+    let ss_ver = (f.cur.p.layout == Rav1dPixelLayout::I420) as c_int;
+    let ss_hor = (f.cur.p.layout != Rav1dPixelLayout::I444) as c_int;
+    let cbx4 = bx4 >> ss_hor;
+    let cby4 = by4 >> ss_ver;
+    let b_dim = bs.dimensions();
+    let bw4 = b_dim[0] as c_int;
+    let bh4 = b_dim[1] as c_int;
+    let w4 = cmp::min(bw4, f.bw - t.b.x);
+    let h4 = cmp::min(bh4, f.bh - t.b.y);
+    let has_chroma = f.cur.p.layout != Rav1dPixelLayout::I400
+        && (bw4 > ss_hor || t.b.x & 1 != 0)
+        && (bh4 > ss_ver || t.b.y & 1 != 0);
+    // prediction
+    let cbh4 = bh4 + ss_ver >> ss_ver;
+    let cbw4 = bw4 + ss_hor >> ss_hor;
+    let y_dst = &cur_data[0];
+    let mut y_dst = y_dst.with_offset::<BD>()
+        + 4 * (t.b.y as isize * y_dst.pixel_stride::<BD>() + t.b.x as isize);
+    let uvdstoff = 4
+        * ((t.b.x >> ss_hor) as isize + (t.b.y >> ss_ver) as isize * BD::pxstride(f.cur.stride[1]));
+    let frame_hdr = &***f.frame_hdr.as_ref().unwrap();
+    let inter_frame = !frame_hdr.frame_type.is_key_or_intra();
+    if inter_frame
+        && inter.comp_type.is_none()
+        && inter.motion_mode != MotionMode::Warp
+        && inter.interintra_type.is_none()
+        && (!has_chroma || bw4 > ss_hor && bh4 > ss_ver)
+        && (inter.inter_mode != GLOBALMV || f.gmv_warp_allowed[inter.r#ref[0] as usize] == 0)
+        && try_translation::<BD>(f, t.b, inter, bw4 * 4, bh4 * 4, y_dst, uvdstoff, has_chroma)
+    {
+        if inter.motion_mode == MotionMode::Obmc {
+            let uv = has_chroma.then(|| [1, 2].map(|p| cur_data[p].with_offset::<BD>() + uvdstoff));
+            obmc::<BD>(f, t, Some(y_dst), uv, b_dim, bx4, by4, w4, h4)?;
+        }
+        t.tl_4x4_filter = inter.filter2d;
+    } else if inter_frame
+        && inter.comp_type == Some(CompInterType::Avg)
+        && crate::mc::compound::try_avg::<BD>(f, t.b, inter, bw4 * 4, bh4 * 4)
+    {
+        // All planes predicted directly. Continue with residuals below.
+    } else {
+        predict_inter_fallback::<BD>(f, t, bs, has_chroma, inter)?;
     }
 
     if debug_block_info!(f, t.b) && DEBUG_B_PIXELS {

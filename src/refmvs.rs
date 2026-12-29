@@ -460,6 +460,10 @@ pub struct Rav1dRefmvsDSPContext {
     pub splat_mv: splat_mv::Fn,
 }
 
+// Only a new entry from the nearest group gets this bonus. Applying it on
+// insertion avoids a separate pass over that group before the temporal scan.
+const NEAREST_BONUS: i32 = 640;
+
 // Keep the common single-reference lookup in the edge scan. Matching a
 // compound block needs two global substitutions and a full pair comparison.
 #[inline(never)]
@@ -467,6 +471,7 @@ fn add_spatial_pair(
     mvstack: &mut [RefMvsCandidate; 8],
     cnt: &mut usize,
     weight: i32,
+    bonus: i32,
     b: &RefMvsBlock,
     gmv: &[Mv; 2],
 ) {
@@ -485,7 +490,10 @@ fn add_spatial_pair(
         }
     }
     if *cnt < mvstack.len() {
-        mvstack[*cnt] = RefMvsCandidate { mv: pair, weight };
+        mvstack[*cnt] = RefMvsCandidate {
+            mv: pair,
+            weight: weight + bonus,
+        };
         *cnt += 1;
     }
 }
@@ -495,6 +503,7 @@ fn add_spatial_candidate(
     mvstack: &mut [RefMvsCandidate; 8],
     cnt: &mut usize,
     weight: i32,
+    bonus: i32,
     b: &RefMvsBlock,
     refs: RefMvsRefPair,
     gmv: &[Mv; 2],
@@ -509,7 +518,7 @@ fn add_spatial_candidate(
         if b.r#ref == refs {
             *have_refmv_match = 1;
             *have_newmv_match |= b.mf as i32 >> 1;
-            add_spatial_pair(mvstack, cnt, weight, b, gmv);
+            add_spatial_pair(mvstack, cnt, weight, bonus, b, gmv);
         }
         return;
     }
@@ -539,7 +548,7 @@ fn add_spatial_candidate(
     }
     if *cnt < mvstack.len() {
         mvstack[*cnt].mv.mv[0] = mv;
-        mvstack[*cnt].weight = weight;
+        mvstack[*cnt].weight = weight + bonus;
         *cnt += 1;
     }
 }
@@ -559,6 +568,7 @@ fn scan_edge<const AXIS: usize>(
     limit: i32,
     max_depth: i32,
     step: i32,
+    bonus: i32,
     have_newmv_match: &mut i32,
     have_refmv_match: &mut i32,
 ) -> u32 {
@@ -588,6 +598,7 @@ fn scan_edge<const AXIS: usize>(
             mvstack,
             cnt,
             span * (2 * depth),
+            bonus,
             &neighbor,
             refs,
             gmv,
@@ -650,6 +661,7 @@ fn spatial_edges_preserve_step_weight_and_coverage() {
             limit,
             max_depth,
             step,
+            0,
             &mut newmv,
             &mut matched,
         );
@@ -677,6 +689,7 @@ fn spatial_pair_substitutes_global_motion_and_keeps_stable_ties() {
             &mut stack,
             &mut count,
             4,
+            NEAREST_BONUS,
             &block,
             refs,
             &[gmv, Mv::INVALID],
@@ -687,10 +700,10 @@ fn spatial_pair_substitutes_global_motion_and_keeps_stable_ties() {
     assert_eq!((count, newmv, matched), (2, 0, 1));
     sort_candidates(&mut stack[..count]);
     assert!(stack[0].mv.mv[0] == gmv);
-    assert_eq!((stack[0].weight, stack[0].mv.mv[1].y), (8, 1));
+    assert_eq!((stack[0].weight, stack[0].mv.mv[1].y), (648, 1));
     stack[1].weight += 2;
     sort_candidates(&mut stack[..count]);
-    assert_eq!((stack[0].weight, stack[0].mv.mv[1].y), (10, 2));
+    assert_eq!((stack[0].weight, stack[0].mv.mv[1].y), (650, 2));
 }
 
 #[inline]
@@ -712,101 +725,174 @@ fn mv_projection(mv: Mv, num: i32, den: i32) -> Mv {
     };
 }
 
-// Adjacent 8x8 cells often come from one larger prediction block. Identical
-// cells project to the same vector, so one lookup can accumulate their weights
-// without changing insertion order, even when the eight-entry stack is full.
-#[inline]
-fn scan_temporal_row(
-    row: &[RefMvsTemporalBlock],
-    step: usize,
-    mut visit: impl FnMut(usize, RefMvsTemporalBlock, i32),
-) {
-    let mut x = 0;
-    while x < row.len() {
-        let start = x;
-        let rb = row[x];
-        let mut weight = 2;
-        x += step;
-        while x < row.len() && row[x] == rb {
-            weight += 2;
-            x += step;
+// Consecutive identical projected cells are a single candidate with their
+// combined weight. Keep the run across rows and the three extension points.
+// Only the first cell (even if invalid) participates in the global MV context.
+#[derive(Default)]
+struct TemporalRun {
+    mv: Mv,
+    den: i32,
+    weight: i32,
+}
+
+impl TemporalRun {
+    #[inline(always)]
+    fn push(&mut self, rb: RefMvsTemporalBlock, emit: &mut impl FnMut(&Self)) {
+        let mv = rb.mv.into_aligned();
+        let den = rb.r#ref as i32;
+        if self.mv != mv || self.den != den {
+            if self.weight != 0 {
+                emit(self);
+            }
+            self.mv = mv;
+            self.den = den;
+            self.weight = 0;
         }
-        visit(start, rb, weight);
+        self.weight += 2;
     }
 }
 
-fn add_temporal_candidate(
-    rf: &RefMvsFrame,
-    mvstack: &mut [RefMvsCandidate],
-    cnt: &mut usize,
-    rb: RefMvsTemporalBlock,
-    weight: i32,
-    r#ref: RefMvsRefPair,
-    globalmv: Option<(&mut i32, &[Mv; 2])>,
-    frame_hdr: &Rav1dFrameHeader,
-) {
-    let rb_mv = rb.mv.into_aligned();
-    if rb_mv.is_invalid() {
-        return;
-    }
-
-    #[inline(always)]
-    fn project(rf: &RefMvsFrame, hdr: &Rav1dFrameHeader, rb: RefMvsTemporalBlock, id: i8) -> Mv {
-        // Zero displacement is invariant under projection and precision rounding.
-        let rb_mv = rb.mv.into_aligned();
-        if rb_mv == Mv::ZERO {
-            return Mv::ZERO;
+impl CandidateSearch<'_> {
+    fn add_temporal_candidate(
+        &self,
+        mvstack: &mut [RefMvsCandidate; 8],
+        cnt: &mut usize,
+        run: &TemporalRun,
+        globalmv: Option<&mut i32>,
+    ) {
+        if run.mv.is_invalid() {
+            return;
         }
-        let diff = rf.pocdiff[id as usize - 1];
-        let mut mv = mv_projection(rb_mv, diff as i32, rb.r#ref as i32);
-        fix_mv_precision(hdr, &mut mv);
-        mv
-    }
-    let mv = project(rf, frame_hdr, rb, r#ref.r#ref[0]);
-
-    let last = *cnt;
-    if r#ref.r#ref[1] == -1 {
-        if let Some((globalmv_ctx, gmv)) = globalmv {
-            *globalmv_ctx = ((mv.x - gmv[0].x).abs() | (mv.y - gmv[0].y).abs() >= 16) as i32;
-        }
-
-        for cand in &mut mvstack[..last] {
-            if cand.mv.mv[0] == mv {
-                cand.weight += weight;
-                return;
+        let project = |id: i8| {
+            // Zero displacement is invariant under projection and precision rounding.
+            if run.mv == Mv::ZERO {
+                return Mv::ZERO;
             }
-        }
-        if last < 8 {
-            let cand = &mut mvstack[last];
-            cand.mv.mv[0] = mv;
-            cand.weight = weight;
-            *cnt = last + 1;
-        }
-    } else {
-        let mvp = RefMvsMvPair {
-            mv: [mv, project(rf, frame_hdr, rb, r#ref.r#ref[1])],
+            let diff = self.rf.pocdiff[id as usize - 1];
+            let mut mv = mv_projection(run.mv, diff as i32, run.den);
+            fix_mv_precision(self.frame_hdr, &mut mv);
+            mv
         };
+        let mv = project(self.refs.r#ref[0]);
+        let weight = run.weight;
+        let last = *cnt;
+        if self.refs.r#ref[1] == -1 {
+            if let Some(globalmv_ctx) = globalmv {
+                let gmv = &self.tgmv;
+                *globalmv_ctx = ((mv.x - gmv[0].x).abs() | (mv.y - gmv[0].y).abs() >= 16) as i32;
+            }
 
-        for cand in &mut mvstack[..last] {
-            if cand.mv == mvp {
-                cand.weight += weight;
-                return;
+            for cand in &mut mvstack[..last] {
+                if cand.mv.mv[0] == mv {
+                    cand.weight += weight;
+                    return;
+                }
+            }
+            if last < 8 {
+                let cand = &mut mvstack[last];
+                cand.mv.mv[0] = mv;
+                cand.weight = weight;
+                *cnt = last + 1;
+            }
+        } else {
+            let mvp = RefMvsMvPair {
+                mv: [mv, project(self.refs.r#ref[1])],
+            };
+
+            for cand in &mut mvstack[..last] {
+                if cand.mv == mvp {
+                    cand.weight += weight;
+                    return;
+                }
+            }
+            if last < 8 {
+                let cand = &mut mvstack[last];
+                cand.mv = mvp;
+                cand.weight = weight;
+                *cnt = last + 1;
+            }
+        };
+    }
+
+    // Share the temporal scan across all spatial specializations.
+    #[inline(never)]
+    fn scan_temporal(
+        &self,
+        mvstack: &mut [RefMvsCandidate; 8],
+        cnt: &mut usize,
+        bw4: i32,
+        bh4: i32,
+    ) -> i32 {
+        let Self {
+            rt, rf, bx4, by4, ..
+        } = *self;
+        let stride = rf.rp_stride as usize;
+        let by8 = by4 >> 1;
+        let bx8 = bx4 >> 1;
+        let rbi = rt.rp_proj + (by8 as usize & 15) * stride + bx8 as usize;
+        let mut globalmv_ctx = self.frame_hdr.use_ref_frame_mvs as i32;
+        let mut first = Some(&mut globalmv_ctx);
+        let mut emit = |run: &TemporalRun| {
+            self.add_temporal_candidate(mvstack, cnt, run, first.take());
+        };
+        let mut run = TemporalRun::default();
+        let w4 = bw4.min(rt.tile_col.end - bx4);
+        let h4 = bh4.min(rt.tile_row.end - by4);
+        if (1..=2).contains(&w4) && (1..=2).contains(&h4) {
+            // A small block has exactly one primary temporal cell.
+            run.push(*rf.rp_proj.index(rbi), &mut emit);
+        } else {
+            let step_h = if bw4 >= 16 { 2 } else { 1 };
+            let step_v = if bh4 >= 16 { 2 } else { 1 };
+            let w8 = cmp::min(w4 + 1 >> 1, 8) as usize;
+            let h8 = cmp::min(h4 + 1 >> 1, 8) as usize;
+            let mut y = 0;
+            while y < h8 {
+                let row = rf.rp_proj.index((rbi + y * stride.., ..w8));
+                let mut x = 0;
+                while x < w8 {
+                    run.push(row[x], &mut emit);
+                    x += step_h;
+                }
+                y += step_v;
             }
         }
-        if last < 8 {
-            let cand = &mut mvstack[last];
-            cand.mv = mvp;
-            cand.weight = weight;
-            *cnt = last + 1;
+        if cmp::min(bw4, bh4) >= 2 && cmp::max(bw4, bh4) < 16 {
+            let bh8 = bh4 >> 1;
+            let bw8 = bw4 >> 1;
+            let rbi = rbi + bh8 as usize * stride;
+            let end_y = cmp::min(rt.tile_row.end >> 1, (by8 & !7) + 8);
+            let has_bottom = by8 + bh8 < end_y;
+            if has_bottom && bx8 - 1 >= cmp::max(rt.tile_col.start >> 1, bx8 & !7) {
+                run.push(*rf.rp_proj.index(rbi - 1), &mut emit);
+            }
+            if bx8 + bw8 < cmp::min(rt.tile_col.end >> 1, (bx8 & !7) + 8) {
+                if has_bottom {
+                    run.push(*rf.rp_proj.index(rbi + bw8 as usize), &mut emit);
+                }
+                if by8 + bh8 - 1 < end_y {
+                    run.push(*rf.rp_proj.index(rbi + bw8 as usize - stride), &mut emit);
+                }
+            }
         }
-    };
+        if run.weight != 0 {
+            emit(&run);
+        }
+        globalmv_ctx
+    }
 }
 
 #[test]
 fn temporal_runs_match_individual_candidates() {
+    let mut rt = RefmvsTile::default();
+    rt.tile_col.end = 32;
+    rt.tile_row.end = 32;
     let mut rf = RefMvsFrame::default();
     rf.pocdiff[..2].copy_from_slice(&[3, -2]);
-    let header = Rav1dFrameHeader::default();
+    rf.rp_stride = 16;
+    rf.use_ref_frame_mvs = 1;
+    let mut header = Rav1dFrameHeader::default();
+    header.use_ref_frame_mvs = 1;
     let cell = |mv: Mv, id| RefMvsTemporalBlock {
         mv: mv.into_unaligned(),
         r#ref: id,
@@ -815,42 +901,65 @@ fn temporal_runs_match_individual_candidates() {
     let a = cell(motion, 1);
     let b = cell(motion, 2);
     let z = cell(Mv::ZERO, 1);
-    let row = [a, a, a, b, z, z, cell(Mv::INVALID, 0), a];
-    for refs in [[1, -1], [1, 2]] {
-        for step in [1, 2] {
-            for initial in [0, 7, 8] {
-                let run = |grouped| {
-                    let mut stack = [RefMvsCandidate::default(); 8];
-                    let mut count = initial;
-                    let mut ctx = 0;
-                    let gmv = [Mv::ZERO; 2];
-                    let mut add = |x, rb, weight| {
-                        add_temporal_candidate(
-                            &rf,
-                            &mut stack,
-                            &mut count,
-                            rb,
-                            weight,
-                            refs.into(),
-                            (x == 0).then_some((&mut ctx, &gmv)),
-                            &header,
-                        );
-                    };
-                    if grouped {
-                        scan_temporal_row(&row, step, add);
-                    } else {
-                        for x in (0..row.len()).step_by(step) {
-                            add(x, row[x], 2);
-                        }
-                    }
-                    (stack, count, ctx)
+    let invalid = cell(Mv::INVALID, 0);
+    rf.rp_proj.resize(16 * 16, invalid);
+    // Explicit scan order for (bx8, by8) = (2, 2), including the extension
+    // points in bottom-left, bottom-right, right order and step-2 scans.
+    for (bs, indices) in [
+        (BlockSize::Bs4x4, &[34usize][..]),
+        (BlockSize::Bs8x8, &[34, 49, 51, 35]),
+        (BlockSize::Bs16x16, &[34, 35, 50, 51, 65, 68, 52]),
+        (BlockSize::Bs64x16, &[34, 36, 38, 40, 50, 52, 54, 56]),
+        (BlockSize::Bs16x64, &[34, 35, 66, 67, 98, 99, 130, 131]),
+    ] {
+        for pattern in [
+            [a, a, a, b, z, z, invalid, a],
+            [invalid, z, a, a, a, a, b, b],
+        ] {
+            for (&index, rb) in indices.iter().zip(pattern) {
+                rf.rp_proj.get_mut()[index] = rb;
+            }
+            for refs in [[1, -1], [1, 2]] {
+                let search = CandidateSearch {
+                    rt: &rt,
+                    rf: &rf,
+                    frame_hdr: &header,
+                    refs: refs.into(),
+                    bs,
+                    edge_flags: EdgeFlags::default(),
+                    bx4: 4,
+                    by4: 4,
+                    top: None,
+                    left: None,
+                    gmv: [Mv::INVALID; 2],
+                    tgmv: [Mv::ZERO; 2],
                 };
-                let (actual, count, ctx) = run(true);
-                let (expected, ref_count, ref_ctx) = run(false);
-                assert_eq!((count, ctx), (ref_count, ref_ctx));
-                for (a, b) in actual.iter().zip(expected) {
-                    assert!(a.mv == b.mv);
-                    assert_eq!(a.weight, b.weight);
+                let dim = bs.dimensions();
+                for initial in [0, 7, 8] {
+                    let mut expected = [RefMvsCandidate::default(); 8];
+                    let mut actual = expected;
+                    let (mut n, mut m) = (initial, initial);
+                    let mut expected_ctx = 1;
+                    for (i, rb) in pattern[..indices.len()].iter().enumerate() {
+                        let run = TemporalRun {
+                            mv: rb.mv.into_aligned(),
+                            den: rb.r#ref as i32,
+                            weight: 2,
+                        };
+                        search.add_temporal_candidate(
+                            &mut expected,
+                            &mut n,
+                            &run,
+                            (i == 0).then_some(&mut expected_ctx),
+                        );
+                    }
+                    let ctx =
+                        search.scan_temporal(&mut actual, &mut m, dim[0] as i32, dim[1] as i32);
+                    assert_eq!((m, ctx), (n, expected_ctx));
+                    for (a, b) in actual.iter().zip(expected) {
+                        assert!(a.mv == b.mv);
+                        assert_eq!(a.weight, b.weight);
+                    }
                 }
             }
         }
@@ -993,9 +1102,9 @@ struct SearchMatches {
 impl CandidateSearch<'_> {
     #[inline]
     fn find(&self, mvstack: &mut [RefMvsCandidate; 8], cnt: &mut usize) -> SearchMatches {
-        match (self.refs.r#ref[1], self.rf.use_ref_frame_mvs, self.bs) {
-            (-1, 0, BlockSize::Bs4x4) => self.collect::<1>(mvstack, cnt),
-            (-1, 0, BlockSize::Bs8x8) => self.collect::<2>(mvstack, cnt),
+        match (self.refs.r#ref[1], self.bs) {
+            (-1, BlockSize::Bs4x4) => self.collect::<1>(mvstack, cnt),
+            (-1, BlockSize::Bs8x8) => self.collect::<2>(mvstack, cnt),
             _ => self.collect::<0>(mvstack, cnt),
         }
     }
@@ -1007,7 +1116,7 @@ impl CandidateSearch<'_> {
     fn collect<const SIDE: i32>(
         &self,
         mvstack: &mut [RefMvsCandidate; 8],
-        cnt: &mut usize,
+        out_count: &mut usize,
     ) -> SearchMatches {
         let Self {
             rt,
@@ -1019,7 +1128,6 @@ impl CandidateSearch<'_> {
             by4,
             bx4,
             gmv,
-            tgmv,
             ..
         } = *self;
         let (bw4, bh4, r#ref) = if SIDE == 0 {
@@ -1028,12 +1136,12 @@ impl CandidateSearch<'_> {
         } else {
             debug_assert!(SIDE == 1 || SIDE == 2);
             debug_assert_eq!(refs.r#ref[1], -1);
-            debug_assert_eq!(rf.use_ref_frame_mvs, 0);
             (SIDE, SIDE, [refs.r#ref[0], -1].into())
         };
         let w4 = bw4.min(16).min(rt.tile_col.end - bx4);
         let h4 = bh4.min(16).min(rt.tile_row.end - by4);
-        *cnt = 0;
+        let mut count = 0;
+        let cnt = &mut count;
         // top
         let mut have_newmv = 0;
         let mut have_col_mvs = 0;
@@ -1053,6 +1161,7 @@ impl CandidateSearch<'_> {
                 w4,
                 max_rows as i32,
                 if bw4 >= 16 { 4 } else { 1 },
+                NEAREST_BONUS,
                 &mut have_newmv,
                 &mut have_row_mvs,
             );
@@ -1077,6 +1186,7 @@ impl CandidateSearch<'_> {
                 h4,
                 max_cols as i32,
                 if bh4 >= 16 { 4 } else { 1 },
+                NEAREST_BONUS,
                 &mut have_newmv,
                 &mut have_col_mvs,
             );
@@ -1095,6 +1205,7 @@ impl CandidateSearch<'_> {
                 mvstack,
                 cnt,
                 4,
+                NEAREST_BONUS,
                 &rf.r.index(b_top + bw4 as usize),
                 r#ref,
                 &gmv,
@@ -1105,61 +1216,12 @@ impl CandidateSearch<'_> {
 
         let nearest_match = have_col_mvs + have_row_mvs;
         let nearest_cnt = *cnt;
-        for cand in &mut mvstack[..nearest_cnt] {
-            cand.weight += 640;
-        }
 
-        // temporal
-        let mut globalmv_ctx = frame_hdr.use_ref_frame_mvs as i32;
-        if SIDE == 0 && rf.use_ref_frame_mvs != 0 {
-            let stride = rf.rp_stride as usize;
-            let by8 = by4 >> 1;
-            let bx8 = bx4 >> 1;
-            let rbi = rt.rp_proj + (by8 as usize & 15) * stride + bx8 as usize;
-            let step_h = if bw4 >= 16 { 2 } else { 1 };
-            let step_v = if bh4 >= 16 { 2 } else { 1 };
-            let w8 = cmp::min(w4 + 1 >> 1, 8) as usize;
-            let h8 = cmp::min(h4 + 1 >> 1, 8) as usize;
-            for y in (0..h8).step_by(step_v) {
-                let row = rf.rp_proj.index((rbi + y * stride.., ..w8));
-                scan_temporal_row(&row, step_h, |x, rb, weight| {
-                    add_temporal_candidate(
-                        rf,
-                        mvstack,
-                        cnt,
-                        rb,
-                        weight,
-                        r#ref,
-                        if x | y == 0 {
-                            Some((&mut globalmv_ctx, &tgmv))
-                        } else {
-                            None
-                        },
-                        frame_hdr,
-                    );
-                });
-            }
-            if cmp::min(bw4, bh4) >= 2 && cmp::max(bw4, bh4) < 16 {
-                let bh8 = bh4 >> 1;
-                let bw8 = bw4 >> 1;
-                let rbi = rbi + bh8 as usize * stride;
-                let has_bottom = by8 + bh8 < cmp::min(rt.tile_row.end >> 1, (by8 & !7) + 8);
-                if has_bottom && bx8 - 1 >= cmp::max(rt.tile_col.start >> 1, bx8 & !7) {
-                    let rb = *rf.rp_proj.index(rbi - 1);
-                    add_temporal_candidate(rf, mvstack, cnt, rb, 2, r#ref, None, frame_hdr);
-                }
-                if bx8 + bw8 < cmp::min(rt.tile_col.end >> 1, (bx8 & !7) + 8) {
-                    if has_bottom {
-                        let rb = *rf.rp_proj.index(rbi + bw8 as usize);
-                        add_temporal_candidate(rf, mvstack, cnt, rb, 2, r#ref, None, frame_hdr);
-                    }
-                    if (by8 + bh8 - 1) < cmp::min(rt.tile_row.end >> 1, (by8 & !7) + 8) {
-                        let rb = *rf.rp_proj.index(rbi + bw8 as usize - stride);
-                        add_temporal_candidate(rf, mvstack, cnt, rb, 2, r#ref, None, frame_hdr);
-                    }
-                }
-            }
-        }
+        let globalmv_ctx = if rf.use_ref_frame_mvs != 0 {
+            self.scan_temporal(mvstack, cnt, bw4, bh4)
+        } else {
+            frame_hdr.use_ref_frame_mvs as i32
+        };
         assert!(*cnt <= 8);
 
         // top/left (which, confusingly, is part of "secondary" references)
@@ -1169,6 +1231,7 @@ impl CandidateSearch<'_> {
                 mvstack,
                 cnt,
                 4,
+                0,
                 &rf.r.index(b_top - 1),
                 r#ref,
                 &gmv,
@@ -1198,6 +1261,7 @@ impl CandidateSearch<'_> {
                     w4,
                     (1 + max_rows - n) as _,
                     if bw4 >= 16 { 4 } else { 2 },
+                    0,
                     &mut have_dummy_newmv_match,
                     &mut have_row_mvs,
                 );
@@ -1216,6 +1280,7 @@ impl CandidateSearch<'_> {
                     h4,
                     (1 + max_cols - n) as _,
                     if bh4 >= 16 { 4 } else { 2 },
+                    0,
                     &mut have_dummy_newmv_match,
                     &mut have_col_mvs,
                 );
@@ -1223,6 +1288,7 @@ impl CandidateSearch<'_> {
         }
         assert!(*cnt <= 8);
 
+        *out_count = *cnt;
         let ref_match_count = have_col_mvs + have_row_mvs;
 
         SearchMatches {
@@ -1253,41 +1319,52 @@ fn small_single_reference_scans_match_generic() {
             mf: 0,
         },
     );
+    rf.rp_stride = 8;
+    rf.rp_proj.resize(
+        8 * 8,
+        RefMvsTemporalBlock {
+            mv: Mv::ZERO.into_unaligned(),
+            r#ref: 1,
+        },
+    );
     // Keep the header flag independent of the actual temporal search.
     let mut header = Rav1dFrameHeader::default();
     header.use_ref_frame_mvs = 1;
-    for neighbor in [BlockSize::Bs4x4, BlockSize::Bs8x16, BlockSize::Bs16x8] {
-        for (i, cell) in rf.r.get_mut().iter_mut().enumerate() {
-            cell.bs = neighbor;
-            cell.mv.mv[0].x = (i % 5) as i16;
-            cell.mf = (i % 3) as u8;
-        }
-        for bs in [BlockSize::Bs4x4, BlockSize::Bs8x8] {
-            for (bx4, by4) in [(0, 0), (0, 6), (6, 0), (6, 6), (14, 14), (15, 15)] {
-                let search = CandidateSearch {
-                    rt: &rt,
-                    rf: &rf,
-                    frame_hdr: &header,
-                    refs: [1, -1].into(),
-                    bs,
-                    edge_flags: EdgeFlags::I444_TOP_HAS_RIGHT,
-                    bx4,
-                    by4,
-                    top: (by4 > 0).then(|| rt.r[by4 as usize + 4] + bx4 as usize),
-                    left: (bx4 > 0).then(|| &rt.r[by4 as usize + 5..]),
-                    gmv: [Mv::INVALID; 2],
-                    tgmv: [Mv::ZERO; 2],
-                };
-                let mut expected = [RefMvsCandidate::default(); 8];
-                let mut actual = expected;
-                let (mut n, mut m) = (0, 0);
-                let generic = search.collect::<0>(&mut expected, &mut n);
-                let specialized = search.find(&mut actual, &mut m);
-                assert_eq!(generic, specialized);
-                assert_eq!(n, m);
-                for (a, b) in actual.iter().zip(expected) {
-                    assert!(a.mv == b.mv);
-                    assert_eq!(a.weight, b.weight);
+    for temporal in [0, 1] {
+        rf.use_ref_frame_mvs = temporal;
+        for neighbor in [BlockSize::Bs4x4, BlockSize::Bs8x16, BlockSize::Bs16x8] {
+            for (i, cell) in rf.r.get_mut().iter_mut().enumerate() {
+                cell.bs = neighbor;
+                cell.mv.mv[0].x = (i % 5) as i16;
+                cell.mf = (i % 3) as u8;
+            }
+            for bs in [BlockSize::Bs4x4, BlockSize::Bs8x8] {
+                for (bx4, by4) in [(0, 0), (0, 6), (6, 0), (6, 6), (14, 14), (15, 15)] {
+                    let search = CandidateSearch {
+                        rt: &rt,
+                        rf: &rf,
+                        frame_hdr: &header,
+                        refs: [1, -1].into(),
+                        bs,
+                        edge_flags: EdgeFlags::I444_TOP_HAS_RIGHT,
+                        bx4,
+                        by4,
+                        top: (by4 > 0).then(|| rt.r[by4 as usize + 4] + bx4 as usize),
+                        left: (bx4 > 0).then(|| &rt.r[by4 as usize + 5..]),
+                        gmv: [Mv::INVALID; 2],
+                        tgmv: [Mv::ZERO; 2],
+                    };
+                    let mut expected = [RefMvsCandidate::default(); 8];
+                    let mut actual = expected;
+                    let (mut n, mut m) = (0, 0);
+                    let generic = search.collect::<0>(&mut expected, &mut n);
+                    let specialized = search.find(&mut actual, &mut m);
+                    assert_eq!(generic, specialized);
+                    assert_eq!(n, m);
+                    for (a, b) in actual.iter().zip(expected) {
+                        assert!(a.mv == b.mv);
+                        assert_eq!(a.weight, b.weight);
+                    }
                 }
             }
         }

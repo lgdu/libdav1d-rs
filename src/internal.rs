@@ -957,22 +957,11 @@ pub struct ScratchInter {
 
 #[derive(FromZeroes, FromBytes, AsBytes)]
 #[repr(C, align(64))]
-pub struct ScratchPal {
-    pub pal_order: [[u8; 8]; 64],
-    pub pal_ctx: [u8; 64],
-}
-
-#[derive(FromZeroes, FromBytes, AsBytes)]
-#[repr(C, align(64))]
 pub struct ScratchLevelsPal([u8; 32 * 34]);
 
 impl ScratchLevelsPal {
     pub fn levels_mut(&mut self) -> &mut [u8; 32 * 34] {
         &mut self.0
-    }
-
-    pub fn pal_mut(&mut self) -> &mut ScratchPal {
-        FromBytes::mut_from_prefix(&mut self.0).unwrap()
     }
 }
 
