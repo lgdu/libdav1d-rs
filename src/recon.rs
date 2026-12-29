@@ -5,7 +5,6 @@ use std::hint::assert_unchecked;
 use std::ops::BitOr;
 use std::{array, cmp, ptr};
 
-use assert_matches::debug_assert_matches;
 use libc::intptr_t;
 use to_method::To as _;
 
@@ -431,76 +430,109 @@ fn get_dc_sign_ctx(tx: TxfmSize, a: &[u8], l: &[u8]) -> c_uint {
 /// whereas the spec has the array being 42 elements.
 type LoCdfIndex = InRange<usize, 0, 40>;
 
-#[inline]
+// A 2D scan already yields the linear coefficient index x * stride + y.
+// Lay out the context offsets in the same order for each possible stride.
+// This removes the coordinate conversion and a variable shift from each AC
+// symbol. Only the reachable prefix of each row is used.
+static LO_CTX_BY_RC: [[[LoCtxOffset; 1024]; 4]; 3] = {
+    let mut result = [[[LoCtxOffset::const_new(0); 1024]; 4]; 3];
+    let mut shape = 0;
+    while shape < 3 {
+        let mut slh = 0;
+        while slh < 4 {
+            let stride = 4 << slh;
+            let mut rc = 0;
+            while rc < 32 * stride {
+                result[shape][slh][rc] = DAV1D_LO_CTX_OFFSETS[shape][rc % stride][rc / stride];
+                rc += 1;
+            }
+            slh += 1;
+        }
+        shape += 1;
+    }
+    result
+};
+
+// Specialize for the caller's 1D or 2D layout and keep hi_mag in registers.
+#[inline(always)]
 fn get_lo_ctx(
-    levels: &[u8],
-    tx_class: TxClass,
+    levels: &[u8; 32 * 34],
+    pos: usize,
     hi_mag: &mut u32,
-    ctx_offsets: Option<&[[LoCtxOffset; 32]; 32]>,
-    x: u8,
+    ctx_offsets: Option<&[LoCtxOffset; 1024]>,
     y: u8,
     stride: u8,
 ) -> LoCdfIndex {
+    // Index the fixed-size array directly. A 2D scan position fits in 10 bits
+    // and the largest neighbour offset is 2 * 32. For 1D the position is at
+    // most 31 * 16 + 31, and only 16 extra bytes are needed.
     let stride = stride as usize;
-    let level = |y, x| levels[y * stride + x] as u32;
+    let level = |delta: usize| levels[pos + delta] as u32;
+    let first = level(1) + level(stride);
+    let (offset, extra) = if let Some(offsets) = ctx_offsets {
+        *hi_mag = first + level(stride + 1);
+        (offsets[pos].get(), level(2) + level(stride * 2))
+    } else {
+        *hi_mag = first + level(2);
+        (26 + y.min(2) * 5, level(3) + level(4))
+    };
+    // Saturating after rounding also covers the old mag > 512 special case.
+    // Offset <= 36, so the result is in 0..=40.
+    let bin = ((*hi_mag + extra + 64) >> 7).min(4);
+    LoCdfIndex::new(offset as usize + bin as usize).unwrap()
+}
 
-    // Stride:
-    //  - In the `H | V` cases, `stride = 16`.
-    //  - In the `TwoD` case, `stride = 4 << slh`.
-    //    Max `slh` is `TxfmSize::S32x32 as u8`, which is 3.
-    //    Max `stride` is `4 << 3 = 32`.
-    //
-    // We access level pairs (0, 1), (0, 2), (0, 3), (0, 4), (1, 0), (1, 1), and (2, 0),
-    // which means the maximum index we access is:
-    //  - `2 * 16 + 0 = 32` in the `H | V` cases
-    //  - `2 * 32 + 0 = 64` in the `TwoD` case
-    // Therefore, the caller must ensure that `levels` has at least 33 or 65 elements.
+#[inline]
+fn near_dc_2d(rc: u16, stride: u8) -> bool {
+    // rc = x * stride + y, with a power-of-two stride. The lowest bit of
+    // each coordinate is the only bit allowed for positions in the 2x2 corner.
+    rc & !(stride as u16 | 1) == 0
+}
 
-    let mut mag = level(0, 1) + level(1, 0);
-    let offset;
-    match ctx_offsets {
-        Some(ctx_offsets) => {
-            debug_assert_matches!(tx_class, TxClass::TwoD);
-            mag += level(1, 1);
-            *hi_mag = mag;
-            mag += level(0, 2) + level(2, 0);
-            offset = ctx_offsets[y as usize][x as usize].get();
-            // The type for `ctx_offsets` guarantees bounds.
-            assert!(offset <= 21); // Elided
-        }
-        None => {
-            debug_assert_matches!(tx_class, TxClass::H | TxClass::V);
-            mag += level(0, 2);
-            *hi_mag = mag;
-            mag += level(0, 3) + level(0, 4);
-            offset = 26 + if y > 1 { 10 } else { y * 5 };
-            // This follows from the definition of offset.
-            assert!(offset <= 36); // Elided
+#[test]
+fn coefficient_contexts_match_coordinate_lookup() {
+    let levels: [u8; 32 * 34] = array::from_fn(|i| (i * 113 + i / 4) as u8);
+    let bin = |mag: u32| if mag > 512 { 4 } else { (mag + 64) >> 7 };
+    for (shape, offsets) in DAV1D_LO_CTX_OFFSETS.iter().enumerate() {
+        for slh in 0..4 {
+            let stride = 4 << slh;
+            for pos in 0..32 * stride {
+                let (x, y) = (pos / stride, pos % stride);
+                let level = |d: usize| levels[pos + d] as u32;
+                let hi = level(1) + level(stride) + level(stride + 1);
+                let lo = hi + level(2) + level(2 * stride);
+                let expected = offsets[y][x].get() as u32 + bin(lo);
+                let mut mag = 0;
+                let table = &LO_CTX_BY_RC[shape][slh];
+                let ctx = get_lo_ctx(&levels, pos, &mut mag, Some(table), 0, stride as u8);
+                assert_eq!((mag, ctx.get()), (hi, expected as usize));
+                assert_eq!(near_dc_2d(pos as u16, stride as u8), (x | y) <= 1);
+            }
         }
     }
+    for y in 0..32 {
+        let level = |d: usize| levels[y + d] as u32;
+        let hi = level(1) + level(16) + level(2);
+        let lo = hi + level(3) + level(4);
+        let offset = if y > 1 { 36 } else { 26 + y * 5 };
+        let mut mag = 0;
+        let ctx = get_lo_ctx(&levels, y, &mut mag, None, y as u8, 16);
+        assert_eq!((mag, ctx.get()), (hi, offset + bin(lo) as usize));
+    }
+}
 
-    // What is the maxiumum value of `lo_ctx`, the result?
-    // The callers are using it as a lookup into `lo_cdf`, which has size 41.
-    // Can we statically prove the our return value is less than 41?
-    //
-    // In the `H | V` cases, the maximum value of `offset` is `26 + 10 = 36`.
-    // In the `TwoD` case, `offset` takes a value from `ctx_offsets`.
-    // The highest value in the underlying table is 21, and we guarantee that with types.
-    //
-    // So at this point, `offset <= 36`. However, it seems the compiler needs
-    // some help to unify the offset maxima from the branches.
-    assert!(offset <= 36); // Elided
-
-    let lo_ctx = offset as usize
-        + if mag > 512 {
-            4
-        } else {
-            // `mag <= 512` in this branch, so the maximum value is `576 >> 7 == 4`
-            ((mag + 64) >> 7) as u8 as usize
-        } as usize;
-
-    // `36 + 4 == 40`.
-    LoCdfIndex::new(lo_ctx).unwrap() // Elided
+#[test]
+fn non_golomb_tokens_fit_without_clipping() {
+    // init_quant_tables selects one entry per plane and coefficient type.
+    // Without a quantization matrix the largest direct token is 14. The
+    // transform's right shift can only reduce the product.
+    for (i, table) in crate::dequant_tables::DAV1D_DQ_TBL.iter().enumerate() {
+        let bpc = 8 + 2 * i;
+        let cf_max = (128u32 << bpc) - 1;
+        for &dq in table.iter().flatten() {
+            assert!(14 * u32::from(dq) <= cf_max);
+        }
+    }
 }
 
 fn decode_coefs<BD: BitDepth>(
@@ -784,9 +816,11 @@ fn decode_coefs<BD: BitDepth>(
         match tx_class {
             TxClass::TwoD => {
                 let is_rect = tx.is_rect() as usize;
-                lo_ctx_offsets = Some(&DAV1D_LO_CTX_OFFSETS[is_rect + (tx as usize & is_rect)]);
-                scan = DAV1D_SCANS[tx as usize];
+                let shape = is_rect + (tx as usize & is_rect);
+                lo_ctx_offsets = Some(&LO_CTX_BY_RC[shape][slh as usize]);
+                scan = &DAV1D_SCANS[tx as usize][..=eob as usize];
                 stride = 4 << slh;
+                assert!(stride <= 32); // slh <= 3, also bounds the last neighbour.
             }
             TxClass::H | TxClass::V => {
                 lo_ctx_offsets = None;
@@ -801,9 +835,9 @@ fn decode_coefs<BD: BitDepth>(
         let end: usize;
         match tx_class {
             TxClass::TwoD => {
-                shift = slh + 2;
+                shift = 0;
                 shift2 = 0;
-                mask = (4 << slh) - 1;
+                mask = 0;
                 // We need to zero part of `levels`. We want to calulate the end
                 // of the slice to zero in a way that rust can elide the bounds
                 // check. The size of the `levels` array is 1088 bytes.
@@ -867,27 +901,29 @@ fn decode_coefs<BD: BitDepth>(
         // so there's also no bounds check.
         levels[..end].fill(0);
 
-        let mut rc;
-        let mut x;
-        let mut y;
-        match tx_class {
+        let position = |i: usize| match tx_class {
             TxClass::TwoD => {
-                rc = scan[eob as usize].get();
-                x = (rc >> shift) as u8;
-                y = rc as u8 & mask;
+                let rc = scan[i].get();
+                (rc, rc as usize, 0)
             }
-            TxClass::H => {
+            TxClass::H | TxClass::V => {
+                let x = i as u8 & mask;
+                debug_assert!((i >> shift) < 32);
+                let y = ((i >> shift) & 31) as u8;
+                let rc = if tx_class == TxClass::H {
+                    i as u16
+                } else {
+                    (x as u16) << shift2 | y as u16
+                };
                 // Transposing reduces the stride and padding requirements.
-                x = eob as u8 & mask;
-                y = (eob >> shift) as u8;
-                rc = eob as u16;
+                (rc, x as usize * 16 + y as usize, y)
             }
-            TxClass::V => {
-                x = eob as u8 & mask;
-                y = (eob >> shift) as u8;
-                rc = (x as u16) << shift2 | y as u16;
-            }
-        }
+        };
+        let near_dc = |rc, y| match tx_class {
+            TxClass::TwoD => near_dc_2d(rc, stride),
+            TxClass::H | TxClass::V => y == 0,
+        };
+        let (mut rc, level_off, y) = position(eob as usize);
         if dbg {
             println!(
                 "Post-lo_tok[{}][{}][{}][{}={}={}]: r={}",
@@ -895,15 +931,7 @@ fn decode_coefs<BD: BitDepth>(
             );
         }
         if eob_tok == 2 {
-            ctx = if if tx_class == TxClass::TwoD {
-                (x | y) > 1
-            } else {
-                y != 0
-            } {
-                14
-            } else {
-                7
-            };
+            ctx = if near_dc(rc, y) { 7 } else { 14 };
             tok = rav1d_msac_decode_hi_tok(&mut ts_c.msac, &mut hi_cdf[ctx as usize]);
             level_tok = tok + (3 << 6);
             if dbg {
@@ -920,59 +948,11 @@ fn decode_coefs<BD: BitDepth>(
             }
         }
         cf.set(rc, tok.to::<i16>() << 11);
-        let level_off = if tx_class == TxClass::TwoD {
-            rc as usize
-        } else {
-            x as usize * stride as usize + y as usize
-        };
         levels[level_off] = level_tok as u8;
 
-        for i in (1..eob).rev() {
-            // ac
-            let rc_i;
-            match tx_class {
-                TxClass::TwoD => {
-                    rc_i = scan[i as usize].get();
-                    x = (rc_i >> shift) as u8;
-                    y = rc_i as u8 & mask;
-                }
-                TxClass::H => {
-                    x = i as u8 & mask;
-                    y = (i >> shift) as u8;
-                    rc_i = i as u16;
-                }
-                TxClass::V => {
-                    x = i as u8 & mask;
-                    y = (i >> shift) as u8;
-                    rc_i = (x as u16) << shift2 | y as u16;
-                }
-            }
-            debug_assert!(x < 32 && y < 32);
-            x %= 32;
-            y %= 32;
-            // The caller of `get_lo_ctx` must ensure that there are at least
-            // 65 elements in `level` in the `TwoD` case, and 33 elements for `H | V`.
-            // The size of `levels` is `32 * 34`, so `level_off` must be such that
-            // - `H | V`: `32 * 34 - level_off >= 33` => `level_off <= 1055`
-            // - `TwoD`: `32 * 34 - level_off >= 65` => `level_off <= 1023`
-            let level_off = match tx_class {
-                // `rc_i` is from `scan[i]`, which has type `Scan`,
-                // which has a max of 1023 by virtue of the type definition.
-                // That's the max from the calculation above.
-                // Therefore, we are okay.
-                TxClass::TwoD => rc_i as usize,
-
-                // Max `x` and `y` are 31 and `stride = 16`.
-                // Therefore, max `level_off` is 527, which is okay.
-                TxClass::H | TxClass::V => x as usize * stride as usize + y as usize,
-            };
-            // At this point, we know that `get_lo_ctx` can elide the bounds check on `level`
-            // because it is statically known that `level` has at least 65 elements.
-            let level = &mut levels[level_off..];
-            let lo_ctx = get_lo_ctx(level, tx_class, &mut mag, lo_ctx_offsets, x, y, stride);
-            if tx_class == TxClass::TwoD {
-                y |= x;
-            }
+        for i in (1..eob as usize).rev() {
+            let (rc_i, level_off, y) = position(i);
+            let lo_ctx = get_lo_ctx(levels, level_off, &mut mag, lo_ctx_offsets, y, stride);
             tok = rav1d_msac_decode_symbol_adapt4(&mut ts_c.msac, &mut lo_cdf[lo_ctx.get()], 3);
             if dbg {
                 println!(
@@ -982,11 +962,7 @@ fn decode_coefs<BD: BitDepth>(
             }
             if tok == 3 {
                 let mag = mag as u8 & 63;
-                ctx = if y > (tx_class == TxClass::TwoD) as u8 {
-                    14
-                } else {
-                    7
-                } + if mag > 12 { 6 } else { (mag + 1) >> 1 };
+                ctx = if near_dc(rc_i, y) { 7 } else { 14 } + ((mag + 1) >> 1).min(6);
                 tok = rav1d_msac_decode_hi_tok(&mut ts_c.msac, &mut hi_cdf[ctx as usize]);
                 if dbg {
                     println!(
@@ -1000,40 +976,23 @@ fn decode_coefs<BD: BitDepth>(
                         ts_c.msac.rng,
                     );
                 }
-                level[0] = (tok + (3 << 6)) as u8;
+                levels[level_off] = tok + (3 << 6);
                 cf.set(rc_i, ((tok as u16) << 11) | rc);
                 rc = rc_i;
             } else {
-                // `0x1` for `tok`, `0x7ff` as bitmask for `rc`, `0x41` for `level_tok`.
-                let tok = tok as u32 * 0x17ff41;
-                level[0] = tok as u8;
-
-                let tok_check = if tok != 0 {
-                    ((tok as u16) << 11) | rc
-                } else {
-                    0
-                };
-
-                // This is optimized differently from C to avoid branches,
-                // as simple branches are not always optimized to branchless `cmov`s.
-                let mask = tok >> 9;
-                let tok = mask & (rc as u32 + !0x7ff);
-                let mask = mask as u16;
-                rc = (rc_i & mask) | (rc & !mask);
-
-                debug_assert!(tok == tok_check as u32);
-                cf.set(rc_i, tok);
+                // A zero token leaves the nonzero list unchanged. For 1 and 2,
+                // encode the token above the link to the previous coefficient.
+                levels[level_off] = tok * 0x41;
+                let value = if tok == 0 { 0 } else { (tok as u16) << 11 | rc };
+                cf.set(rc_i, value);
+                rc = if tok == 0 { rc } else { rc_i };
             }
         }
         // dc
         let lo_ctx = if tx_class == TxClass::TwoD {
             0
         } else {
-            // The caller of `get_lo_ctx` must ensure that there are at least
-            // 65 elements in level in the `TwoD` case, and 33 elements for `H | V`.
-            // The size of `levels` is 32 * 34, and we are not offsetting into it,
-            // so this is trivially true.
-            get_lo_ctx(levels, tx_class, &mut mag, lo_ctx_offsets, 0, 0, stride).get()
+            get_lo_ctx(levels, 0, &mut mag, lo_ctx_offsets, 0, stride).get()
         };
         let mut dc_tok =
             rav1d_msac_decode_symbol_adapt4(&mut ts_c.msac, &mut lo_cdf[lo_ctx], 3) as c_uint;
@@ -1200,7 +1159,7 @@ fn decode_coefs<BD: BitDepth>(
                 dc_dq = cmp::min(dc_dq, cf_max + dc_sign);
             } else {
                 dc_dq = ((dc_dq as c_uint).wrapping_mul(dc_tok as c_uint) >> dq_shift) as c_int;
-                assert!(dc_dq <= cf_max);
+                debug_assert!(dc_dq <= cf_max);
             }
             cul_level = dc_tok;
             cf.set(0, if dc_sign != 0 { -dc_dq } else { dc_dq });
@@ -1212,11 +1171,11 @@ fn decode_coefs<BD: BitDepth>(
         Some(Ac::Qm(qm_tbl)) => {
             let ac_dq: c_uint = dq_tbl[1].get() as c_uint;
             loop {
+                let rc_tok = cf.get(rc) as u32;
                 let sign = rav1d_msac_decode_bool_equi(&mut ts_c.msac);
                 if dbg {
                     println!("Post-sign[{}={}]: r={}", rc, sign, ts_c.msac.rng);
                 }
-                let rc_tok = cf.get(rc) as u32;
                 let mut tok;
                 let mut dq: c_uint = ac_dq
                     .wrapping_mul(qm_tbl[rc as usize] as c_uint)
@@ -1257,11 +1216,11 @@ fn decode_coefs<BD: BitDepth>(
         Some(Ac::NoQm) => {
             let ac_dq: c_uint = dq_tbl[1].get() as c_uint;
             loop {
+                let rc_tok = cf.get(rc) as u32;
                 let sign = rav1d_msac_decode_bool_equi(&mut ts_c.msac) as c_int;
                 if dbg {
                     println!("Post-sign[{}={}]: r={}", rc, sign, ts_c.msac.rng);
                 }
-                let rc_tok = cf.get(rc) as u32;
                 let mut tok: c_uint;
                 let mut dq;
 
@@ -1288,7 +1247,7 @@ fn decode_coefs<BD: BitDepth>(
                     // cannot exceed `cf_max`, so we can avoid the clipping
                     tok = rc_tok >> 11;
                     dq = (ac_dq.wrapping_mul(tok) >> dq_shift) as c_int;
-                    assert!(dq <= cf_max);
+                    debug_assert!(dq <= cf_max);
                 }
                 cul_level = cul_level.wrapping_add(tok);
                 cf.set(rc, if sign != 0 { -dq } else { dq });
@@ -2934,6 +2893,10 @@ pub(crate) fn rav1d_recon_b_inter<BD: BitDepth>(
                 )?;
             }
         }
+    } else if inter.comp_type == Some(CompInterType::Avg)
+        && crate::mc::compound::try_avg::<BD>(f, t.b, inter, bw4 * 4, bh4 * 4)
+    {
+        // All planes predicted directly. Continue with residuals below.
     } else if let Some(comp_inter_type) = inter.comp_type {
         let filter_2d = inter.filter2d;
         // Maximum super block size is 128x128

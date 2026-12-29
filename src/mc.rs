@@ -1,5 +1,7 @@
 #![deny(unsafe_op_in_unsafe_fn)]
 
+pub(crate) mod compound;
+
 use std::ffi::c_int;
 use std::{cmp, iter, mem, ptr, slice};
 
