@@ -75,3 +75,56 @@ python3 bench/run.py --build-only --include target/aosp-src/include \
   --ref-lib target/aosp-asm/src/libdav1d.a
 python3 bench/check-corpus.py target/upstream/tests/dav1d-test-data --threads 1 --delay 1
 ```
+
+## 只判断单线程速度
+
+`speed.py` 从上面生成的原始报告中读取各轮实测值。它要求两方均使用单线程和 1 帧延迟，先取各片源的墙钟时间中位数，再相加。正的降幅表示候选版本用时更少。此分析不使用内存指标，`run.py` 里原有的双目标准入检查保持独立。
+
+```sh
+python3 bench/speed.py target/bench/single.json
+python3 bench/speed.py target/bench/single.json --candidate pgo --enforce
+```
+
+`--reference` 和 `--candidate` 取报告中的版本名。脚本在每个片源内按轮次成对重采样 5,000 次，输出总耗时降幅的 95% 百分位区间，随机种子固定为 1。区间下界大于 0 时 `faster_on_suite` 才为真。使用 `--enforce` 时，如果没有满足这个条件则退出码为 1。区间仅反映这些片源与测量轮次的变化，主机负载持续变化、调频、片源选择和设备差异仍可能影响结论。每个片源的 `wins` 表示同轮耗时较短的次数。
+
+## 当前版本的速度对照
+
+先按前文准备 AOSP 库、测试片源、上游测试集和 LLVM 工具。以下命令以 Linux x86_64、Bash 为例。普通版与上一轮均用 Cargo release 默认选项。额外测试的 PGO 版在采集和使用配置时都为解码器启用 `-Ctarget-cpu=native`，只适合与构建主机指令集兼容的机器。训练集使用前文 91 个独立样本。已创建过 `target/previous` 工作树时，跳过创建命令并核对其当前提交。
+
+```sh
+git worktree add --detach target/previous fe6b92717b912b5704e49ae3403b87293cd79e57
+cargo build --locked --release --lib --manifest-path target/previous/Cargo.toml
+cargo build --locked --release --lib
+data=target/upstream/tests/dav1d-test-data
+PGO_NATIVE=1 bash bench/pgo.sh "$data"/8-bit/vq_suite/*.ivf "$data"/10-bit/data/*.ivf
+samples=(target/bench/640x360-yuv420p.ivf target/bench/1280x720-yuv420p10le.ivf
+         target/bench/1920x1080-yuv420p.ivf "$data"/8-bit/sframe/autostitch-480p-240p-160p-10s.ivf)
+core=$(python3 bench/pick-cpu.py 2>target/bench/cpu-selection.json)
+python3 bench/run.py --include target/aosp-src/include   --ref-lib target/aosp-asm/src/libdav1d.a --ref-label aosp-asm   --extra previous=target/previous/target/release/librav1d.a   --extra pgo=target/pgo/release/librav1d.a   --threads 1 --delay 1 --cpu "$core" --runs 20   --json target/bench/speed-final.json "${samples[@]}"
+python3 bench/speed.py target/bench/speed-final.json
+python3 bench/speed.py target/bench/speed-final.json --candidate pgo
+python3 bench/speed.py target/bench/speed-final.json --reference previous
+```
+
+请等所有构建和其他负载结束后再选核。也可直接指定一个固定的 CPU 编号。默认的选核脚本用独立于视频的 SHA-256 负载依次测量所有可用逻辑 CPU，每个 CPU 测三次，每次一秒，选择 Linux `/proc/stat` 中等待宿主机的时间占比最低者。整个测试中所有版本都在同一逻辑 CPU 运行。绑核时，原始报告的 `cpu_steal_ns` 记录启动子进程前后该计数器的差值。其粒度取决于系统，统计范围也比进程内的计时区间稍大。只用它观察调度干扰，不从耗时中扣除。
+
+## 中间版本的复测
+
+[10 轮初测](speed-round2.json)和[18 轮复测](speed-confirm.json)针对 `c72a6fb`。此时还没有平移预测快速路径和 AVX2 直接平均。10 轮初测未记录 `cpu_steal_ns`。以下命令沿用上一节的测试文件、工作树和 `samples` 数组，在独立工作树生成中间版的三个静态库。PGO 使用可移植的编译选项，另一个 native 组不使用 PGO。
+
+```sh
+git worktree add --detach target/intermediate c72a6fb
+(
+  cd target/intermediate
+  cargo rustc --locked --release --lib --crate-type staticlib -- -Ctarget-cpu=native
+  cp target/release/librav1d.a target/native.a
+  cargo build --locked --release --lib
+  data=../upstream/tests/dav1d-test-data
+  bash bench/pgo.sh "$data"/8-bit/vq_suite/*.ivf "$data"/10-bit/data/*.ivf
+)
+libs=target/intermediate/target
+common=(--include target/aosp-src/include --ref-lib target/aosp-asm/src/libdav1d.a
+        --rust-lib "$libs"/release/librav1d.a --ref-label aosp-asm --threads 1 --delay 1 --cpu 2)
+python3 bench/run.py "${common[@]}" --runs 10   --extra previous=target/previous/target/release/librav1d.a   --extra pgo="$libs"/pgo/release/librav1d.a --extra native="$libs"/native.a   --json target/bench/speed-round2.json "${samples[@]}"
+python3 bench/run.py "${common[@]}" --runs 18   --extra pgo="$libs"/pgo/release/librav1d.a   --json target/bench/speed-confirm.json "${samples[@]}"
+```

@@ -17,9 +17,14 @@ if [[ ! -x $profdata ]]; then
     exit 1
 fi
 run=$(mktemp -d "$out/training.XXXXXXXX")
+flags=()
+if [[ ${PGO_NATIVE:-0} == 1 ]]; then
+    # Use identical Rust code generation for training and profile use.
+    flags+=(-Ctarget-cpu=native)
+fi
 compile() {
     cargo rustc --manifest-path "$root/Cargo.toml" --target-dir "$out" \
-        --locked --release --lib --crate-type staticlib -- "$@"
+        --locked --release --lib --crate-type staticlib -- "${flags[@]}" "$@"
 }
 compile -Cprofile-generate="$out"
 "${CC:-cc}" -std=c11 -O3 -I"$root/src/include" "$root/bench/driver.c" \

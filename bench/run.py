@@ -53,18 +53,42 @@ def build(args):
         subprocess.run([*cc, "-o", OUT / name, lib, "-pthread", "-ldl", "-lm"], check=True)
 
 
+def steal_ticks():
+    # Linux counts time for which a runnable vCPU had to wait for its host.
+    # This coarse counter belongs to the CPU, not to an individual process.
+    try:
+        cpus = os.sched_getaffinity(0)
+    except (AttributeError, OSError):
+        return None
+    if len(cpus) != 1:
+        return None
+    prefix = f"cpu{next(iter(cpus))} "
+    try:
+        with open("/proc/stat") as counters:
+            for line in counters:
+                if line.startswith(prefix):
+                    return int(line.split()[8])
+    except (OSError, ValueError, IndexError):
+        pass
+    return None
+
+
 def decode(name, path, settings, expected, timeout, output=None):
     cmd = [OUT / name, path, *map(str, settings)]
     if output is not None:
         cmd.append("--raw")
+    before = steal_ticks()
     try:
         result = subprocess.run(cmd, stdout=output, stderr=subprocess.PIPE, text=True,
                                 timeout=timeout)
     except subprocess.TimeoutExpired:
         raise SystemExit(f"{name} timed out after {timeout}s on {path}") from None
+    after = steal_ticks()
     if result.returncode:
         raise SystemExit(f"{name} failed ({result.returncode}) on {path}: {result.stderr}")
     info = json.loads(result.stderr.splitlines()[-1])
+    if before is not None and after is not None and after >= before:
+        info["cpu_steal_ns"] = (after - before) * 1_000_000_000 // os.sysconf("SC_CLK_TCK")
     if expected is not None and expected != info["frames"]:
         raise SystemExit(f"{name} decoded {info['frames']} frames, expected {expected} on {path}")
     return info

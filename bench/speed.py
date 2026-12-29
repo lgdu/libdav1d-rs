@@ -1,0 +1,68 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: BSD-2-Clause
+"""Compare single-thread elapsed times from run.py without applying a memory target."""
+
+import argparse
+import json
+import random
+from statistics import median
+
+
+def reduction(pairs):
+    # Same workload as the report: sum the per-file medians on each side.
+    reference = sum(median(a) for a, _ in pairs)
+    candidate = sum(median(b) for _, b in pairs)
+    return 100 * (1 - candidate / reference)
+
+
+def resample(a, b, rng):
+    # Each round includes both executables. Resample whole rounds together.
+    indices = rng.choices(range(len(a)), k=len(a))
+    return [a[i] for i in indices], [b[i] for i in indices]
+
+
+def summarize(report, reference, candidate, iterations=5000):
+    pairs = []
+    results = []
+    for name in (reference, candidate):
+        if report["settings"][name] != {"threads": 1, "max_frame_delay": 1}:
+            raise ValueError(f"{name} must use one thread and one frame of delay")
+    for sample in report["samples"]:
+        runs = [sample["runs"][k] for k in (reference, candidate)]
+        if len(runs[0]) != len(runs[1]) or len(runs[0]) < 2:
+            raise ValueError("need at least two complete rounds per file")
+        if sample["frames"] < 1 or not sample["yuv_sha256"] or any(
+            r["frames"] != sample["frames"] or r["frame_delay"] != 1 or r["wall_ns"] <= 0
+            for group in runs for r in group
+        ):
+            raise ValueError(f"inconsistent results for {sample['file']}")
+        a, b = ([r["wall_ns"] for r in group] for group in runs)
+        pairs.append((a, b))
+        results.append({"file": sample["file"], "rounds": len(a),
+                        "reference_ms": median(a) / 1e6, "candidate_ms": median(b) / 1e6,
+                        "reduction_pct": reduction([(a, b)]),
+                        "wins": sum(x > y for x, y in zip(a, b))})
+    if not pairs:
+        raise ValueError("no samples")
+    rng = random.Random(1)
+    estimates = sorted(reduction([resample(a, b, rng) for a, b in pairs])
+                       for _ in range(iterations))
+    lo, hi = estimates[iterations // 40], estimates[-1 - iterations // 40]
+    return {"reference": reference, "candidate": candidate, "files": results,
+            "reference_ms": sum(median(a) for a, _ in pairs) / 1e6,
+            "candidate_ms": sum(median(b) for _, b in pairs) / 1e6,
+            "reduction_pct": reduction(pairs), "bootstrap_95_pct": [lo, hi],
+            "faster_on_suite": lo > 0}
+
+
+if __name__ == "__main__":
+    p = argparse.ArgumentParser(description=__doc__)
+    p.add_argument("report", type=argparse.FileType())
+    p.add_argument("--reference", default="ref")
+    p.add_argument("--candidate", default="rust")
+    p.add_argument("--enforce", action="store_true", help="require a positive lower bound")
+    args = p.parse_args()
+    result = summarize(json.load(args.report), args.reference, args.candidate)
+    print(json.dumps(result, indent=2))
+    if args.enforce and not result["faster_on_suite"]:
+        raise SystemExit(1)
