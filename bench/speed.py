@@ -21,6 +21,33 @@ def resample(a, b, rng):
     return [a[i] for i in indices], [b[i] for i in indices]
 
 
+def pool(reports, reference, candidate):
+    """Pool complete paired runs only when both executables and inputs match."""
+    first = reports[0]
+    names = (reference, candidate)
+    keys = ("file", "frames", "input_sha256", "yuv_sha256")
+    samples = [{**{key: item[key] for key in keys}, "runs": {k: [] for k in names}}
+               for item in first["samples"]]
+    for report in reports:
+        if (len(report["samples"]) != len(samples)
+                or report["system"] != first["system"]
+                or report["cpu_affinity"] != first["cpu_affinity"]):
+            raise ValueError("different host, CPU affinity or sample count")
+        for k in names:
+            if (report["driver_sha256"][k] != first["driver_sha256"][k]
+                    or report["settings"][k] != first["settings"][k]):
+                raise ValueError(f"different driver or settings for {k}")
+        for dest, item in zip(samples, report["samples"]):
+            groups = item["runs"]
+            if (any(dest[key] != item[key] for key in keys)
+                    or len(groups[reference]) != len(groups[candidate])
+                    or not groups[reference]):
+                raise ValueError(f"different or incomplete sample: {dest['file']}")
+            for k in names:
+                dest["runs"][k].extend(groups[k])
+    return {"samples": samples, "settings": {k: first["settings"][k] for k in names}}
+
+
 def summarize(report, reference, candidate, iterations=5000):
     pairs = []
     results = []
@@ -58,11 +85,16 @@ def summarize(report, reference, candidate, iterations=5000):
 if __name__ == "__main__":
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("report", type=argparse.FileType())
+    p.add_argument("--append", action="append", type=argparse.FileType(), default=[],
+                   help="pool paired rounds with matching settings, binaries and inputs")
     p.add_argument("--reference", default="ref")
     p.add_argument("--candidate", default="rust")
     p.add_argument("--enforce", action="store_true", help="require a positive lower bound")
     args = p.parse_args()
-    result = summarize(json.load(args.report), args.reference, args.candidate)
+    report = json.load(args.report)
+    if args.append:
+        report = pool([report, *map(json.load, args.append)], args.reference, args.candidate)
+    result = summarize(report, args.reference, args.candidate)
     print(json.dumps(result, indent=2))
     if args.enforce and not result["faster_on_suite"]:
         raise SystemExit(1)

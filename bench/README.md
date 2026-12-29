@@ -89,26 +89,53 @@ python3 bench/speed.py target/bench/single.json --candidate pgo --enforce
 
 ## 当前版本的速度对照
 
-先按前文准备 AOSP 库、测试片源、上游测试集和 LLVM 工具。以下命令以 Linux x86_64、Bash 为例。普通版与上一轮均用 Cargo release 默认选项。额外测试的 PGO 版在采集和使用配置时都为解码器启用 `-Ctarget-cpu=native`，只适合与构建主机指令集兼容的机器。训练集使用前文 91 个独立样本。已创建过 `target/previous` 工作树时，跳过创建命令并核对其当前提交。
+按前文准备 AOSP 库、测试片源和上游测试集。以下命令以 Linux x86_64 和 Bash 为例。上一版 `previous`、合入单次解码专用路径之前的 `baseline` 和当前版 `rust` 都用 Cargo release 默认选项。已创建过工作树时跳过相应创建命令，并核对提交。
 
 ```sh
 git worktree add --detach target/previous fe6b92717b912b5704e49ae3403b87293cd79e57
+git worktree add --detach target/translation fe806194d3273f11d31d7a7b3045a11712820b13
 cargo build --locked --release --lib --manifest-path target/previous/Cargo.toml
+cargo build --locked --release --lib --manifest-path target/translation/Cargo.toml
 cargo build --locked --release --lib
 data=target/upstream/tests/dav1d-test-data
-PGO_NATIVE=1 bash bench/pgo.sh "$data"/8-bit/vq_suite/*.ivf "$data"/10-bit/data/*.ivf
 samples=(target/bench/640x360-yuv420p.ivf target/bench/1280x720-yuv420p10le.ivf
          target/bench/1920x1080-yuv420p.ivf "$data"/8-bit/sframe/autostitch-480p-240p-160p-10s.ivf)
 core=$(python3 bench/pick-cpu.py 2>target/bench/cpu-selection.json)
-python3 bench/run.py --include target/aosp-src/include   --ref-lib target/aosp-asm/src/libdav1d.a --ref-label aosp-asm   --extra previous=target/previous/target/release/librav1d.a   --extra pgo=target/pgo/release/librav1d.a   --threads 1 --delay 1 --cpu "$core" --runs 20   --json target/bench/speed-final.json "${samples[@]}"
-python3 bench/speed.py target/bench/speed-final.json
-python3 bench/speed.py target/bench/speed-final.json --candidate pgo
-python3 bench/speed.py target/bench/speed-final.json --reference previous
+common=(--include target/aosp-src/include --ref-lib target/aosp-asm/src/libdav1d.a
+        --ref-label aosp-asm --threads 1 --delay 1 --cpu "$core")
+python3 bench/run.py "${common[@]}" --runs 16 \
+  --extra previous=target/previous/target/release/librav1d.a \
+  --extra baseline=target/translation/target/release/librav1d.a \
+  --json target/bench/speed-single-pass.json "${samples[@]}"
+python3 bench/speed.py target/bench/speed-single-pass.json
+python3 bench/speed.py target/bench/speed-single-pass.json --reference previous
+python3 bench/speed.py target/bench/speed-single-pass.json --reference baseline
+python3 bench/run.py "${common[@]}" --runs 24 --json target/bench/speed-paired.json "${samples[@]}"
+python3 bench/speed.py target/bench/speed-single-pass.json --append target/bench/speed-paired.json
 ```
+
+追加的 24 轮只运行本版与原版。用 `--append` 合并时会检查系统标识、CPU 亲和性、两端驱动二进制的 SHA-256、线程设置、输入、输出和每组轮数。请确保两次测试在同一台机器上进行。合并的是各轮原始耗时，再对 40 轮取中位数。
 
 请等所有构建和其他负载结束后再选核。也可直接指定一个固定的 CPU 编号。默认的选核脚本用独立于视频的 SHA-256 负载依次测量所有可用逻辑 CPU，每个 CPU 测三次，每次一秒，选择 Linux `/proc/stat` 中等待宿主机的时间占比最低者。整个测试中所有版本都在同一逻辑 CPU 运行。绑核时，原始报告的 `cpu_steal_ns` 记录启动子进程前后该计数器的差值。其粒度取决于系统，统计范围也比进程内的计时区间稍大。只用它观察调度干扰，不从耗时中扣除。
 
 ## 中间版本的复测
+
+[20 轮对照](speed-translation.json)在 `fe80619` 上额外测试了针对本机 CPU 的 PGO 构建。训练和使用配置时都为解码器启用 `-Ctarget-cpu=native`，只适合指令集与构建主机兼容的机器。先安装前文的 LLVM 工具。下面沿用上一节的工作树和数组。当前版与这次对照都使用[同一个选核结果](cpu-selection.json)。
+
+```sh
+(
+  cp bench/pgo.sh target/translation/target/pgo-native.sh
+  cd target/translation
+  data=../upstream/tests/dav1d-test-data
+  PGO_NATIVE=1 bash target/pgo-native.sh "$data"/8-bit/vq_suite/*.ivf "$data"/10-bit/data/*.ivf
+)
+python3 bench/run.py "${common[@]}" --runs 20 \
+  --rust-lib target/translation/target/release/librav1d.a \
+  --extra previous=target/previous/target/release/librav1d.a \
+  --extra pgo=target/translation/target/pgo/release/librav1d.a \
+  --json target/bench/speed-translation.json "${samples[@]}"
+python3 bench/speed.py target/bench/speed-translation.json --candidate pgo
+```
 
 [10 轮初测](speed-round2.json)和[18 轮复测](speed-confirm.json)针对 `c72a6fb`。此时还没有平移预测快速路径和 AVX2 直接平均。10 轮初测未记录 `cpu_steal_ns`。以下命令沿用上一节的测试文件、工作树和 `samples` 数组，在独立工作树生成中间版的三个静态库。PGO 使用可移植的编译选项，另一个 native 组不使用 PGO。
 
@@ -125,6 +152,11 @@ git worktree add --detach target/intermediate c72a6fb
 libs=target/intermediate/target
 common=(--include target/aosp-src/include --ref-lib target/aosp-asm/src/libdav1d.a
         --rust-lib "$libs"/release/librav1d.a --ref-label aosp-asm --threads 1 --delay 1 --cpu 2)
-python3 bench/run.py "${common[@]}" --runs 10   --extra previous=target/previous/target/release/librav1d.a   --extra pgo="$libs"/pgo/release/librav1d.a --extra native="$libs"/native.a   --json target/bench/speed-round2.json "${samples[@]}"
-python3 bench/run.py "${common[@]}" --runs 18   --extra pgo="$libs"/pgo/release/librav1d.a   --json target/bench/speed-confirm.json "${samples[@]}"
+python3 bench/run.py "${common[@]}" --runs 10 \
+  --extra previous=target/previous/target/release/librav1d.a \
+  --extra pgo="$libs"/pgo/release/librav1d.a --extra native="$libs"/native.a \
+  --json target/bench/speed-round2.json "${samples[@]}"
+python3 bench/run.py "${common[@]}" --runs 18 \
+  --extra pgo="$libs"/pgo/release/librav1d.a \
+  --json target/bench/speed-confirm.json "${samples[@]}"
 ```

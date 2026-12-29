@@ -2,9 +2,9 @@
 
 面向单线程软件解码的 AV1 库。基于 [Prossimo rav1d](https://github.com/memorysafety/rav1d/tree/570ea3be127c0ab01793c4da04ec409e56333ba6) 开发，保留 Rust 解码核心、x86/ARM 汇编和 dav1d 7.0.0 C 接口，构建时无需 C 版 libdav1d。Cargo 包名和 Rust 导入名沿用 `rav1d`，便于从上游迁移。
 
-[单线程性能实测](bench/RESULTS.md) · [复现步骤](bench/README.md) · [Android 构建](android/README.md) · [来源与许可](NOTICE.md)
+[单线程性能实测](bench/SPEED.md) · [复现步骤](bench/README.md) · [Android 构建](android/README.md) · [来源与许可](NOTICE.md)
 
-本轮在 Linux x86_64 上固定单核，四段视频共 570 帧，按 12 轮中位数合计，Rust release 用时 2.058 秒，启用汇编的 AOSP C 版用时 1.860 秒。Rust 的最大峰值 RSS 中位数为 33.59 MiB，C 版为 31.83 MiB。耗时减少 50% 和峰值内存减少 30% 的目标均未达成。共享主机计时有波动，Android 真机性能待测。
+本轮在 Linux x86_64 固定单核，使用相同的 C 驱动和启用汇编的 AOSP libdav1d 对照。四段视频共 570 帧，合并 40 轮后，Rust release 各段耗时中位数合计为 1,953.47 毫秒，原版为 1,917.40 毫秒。Rust 在 720p 10 位和 1080p 8 位上分别少用 4.7% 和 10.0% 时间，四段合计多用 1.9%，尚未实现稳定领先。763 个测试码流均与原版输出一致。Android 已交叉编译，真机速度待测。本轮仅优化速度，[上一轮报告](bench/RESULTS.md)保留内存对照。
 
 ## 快速开始
 

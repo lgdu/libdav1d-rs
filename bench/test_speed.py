@@ -2,7 +2,7 @@
 """Run from the repo root with python3 bench/test_speed.py."""
 import unittest
 
-from speed import summarize
+from speed import pool, summarize
 
 
 def sample(name, ref, rust):
@@ -39,6 +39,31 @@ class SpeedTest(unittest.TestCase):
         for times in ([10, 10, 10], [9, 9, 12]):
             data = report(sample("a", [10, 10, 10], times))
             self.assertFalse(summarize(data, "ref", "rust", 500)["faster_on_suite"])
+
+    def test_pool_compares_binaries_and_combines_raw_rounds(self):
+        def trial(times):
+            item = sample("a", [10] * len(times), times)
+            item["input_sha256"] = "b" * 64
+            return dict(report(item), system="Linux", cpu_affinity=[1],
+                        driver_sha256={"ref": "a" * 64, "rust": "b" * 64})
+
+        first = trial([9, 9])
+        second = trial([11, 11, 11])
+        merged = pool([first, second], "ref", "rust")
+        result = summarize(merged, "ref", "rust", 500)
+        self.assertEqual(result["files"][0]["rounds"], 5)
+        self.assertEqual(result["candidate_ms"], 11)
+        self.assertEqual(result["files"][0]["wins"], 2)
+        for item, key, bad in [
+            (second, "cpu_affinity", [2]),
+            (second["driver_sha256"], "rust", "c" * 64),
+            (second["samples"][0], "input_sha256", "c" * 64),
+            (second["samples"][0], "yuv_sha256", "c" * 64),
+        ]:
+            good, item[key] = item[key], bad
+            with self.assertRaises(ValueError):
+                pool([first, second], "ref", "rust")
+            item[key] = good
 
     def test_rejects_incomplete_or_different_work(self):
         data = report(sample("a", [10, 10], [9, 9]))
