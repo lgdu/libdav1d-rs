@@ -18,6 +18,7 @@ fn avg_row<BD: BitDepth, const W: usize>(dst: &mut [BD::Pixel], a: &[BD::Pixel],
     }
 }
 
+#[inline(always)]
 fn avg_block<BD: BitDepth, const W: usize>(dst: Plane, a: Plane, b: Plane, h: i32) {
     let (ds, sa, sb) = (
         dst.pixel_stride::<BD>(),
@@ -30,6 +31,27 @@ fn avg_block<BD: BitDepth, const W: usize>(dst: Plane, a: Plane, b: Plane, h: i3
             &(a + y * sa).slice::<BD>(W),
             &(b + y * sb).slice::<BD>(W),
         );
+    }
+}
+
+// Keep CPU dispatch outside the row loop. LLVM recognizes the unsigned
+// rounded average, including when it is widened to process 32 bytes at once.
+#[cfg(all(feature = "asm", target_arch = "x86_64"))]
+#[target_feature(enable = "avx2")]
+unsafe fn avg_avx2<BD: BitDepth>(d: Plane, a: Plane, b: Plane, w: i32, h: i32) {
+    avg_plane::<BD>(d, a, b, w, h);
+}
+
+#[inline(always)]
+fn avg_plane<BD: BitDepth>(d: Plane, a: Plane, b: Plane, w: i32, h: i32) {
+    match w {
+        4 => avg_block::<BD, 4>(d, a, b, h),
+        8 => avg_block::<BD, 8>(d, a, b, h),
+        16 => avg_block::<BD, 16>(d, a, b, h),
+        32 => avg_block::<BD, 32>(d, a, b, h),
+        64 => avg_block::<BD, 64>(d, a, b, h),
+        128 => avg_block::<BD, 128>(d, a, b, h),
+        _ => unreachable!("AV1 block width"),
     }
 }
 
@@ -82,16 +104,14 @@ pub(crate) fn try_avg<BD: BitDepth>(
             *plane += (x >> sx) as isize + (y >> sy) as isize * plane.pixel_stride::<BD>();
         }
         let [d, l, r] = planes;
-        let h = h >> sy;
-        match w >> sx {
-            4 => avg_block::<BD, 4>(d, l, r, h),
-            8 => avg_block::<BD, 8>(d, l, r, h),
-            16 => avg_block::<BD, 16>(d, l, r, h),
-            32 => avg_block::<BD, 32>(d, l, r, h),
-            64 => avg_block::<BD, 64>(d, l, r, h),
-            128 => avg_block::<BD, 128>(d, l, r, h),
-            _ => unreachable!("AV1 block width"),
+        let (w, h) = (w >> sx, h >> sy);
+        #[cfg(all(feature = "asm", target_arch = "x86_64"))]
+        if is_x86_feature_detected!("avx2") {
+            // SAFETY: CPU and OS support for AVX2 was just checked.
+            unsafe { avg_avx2::<BD>(d, l, r, w, h) };
+            continue;
         }
+        avg_plane::<BD>(d, l, r, w, h);
     }
     true
 }
@@ -133,6 +153,14 @@ mod tests {
         let dst = Component::wrap_buf::<BD>(&mut actual.0, STRIDE);
         avg_block::<BD, W>(dst.with_offset::<BD>() + 4usize, a, b, H as i32);
         assert!(actual.0 == expected.0, "width {W}, max {max}");
+        #[cfg(all(feature = "asm", target_arch = "x86_64"))]
+        if is_x86_feature_detected!("avx2") {
+            let mut wide = Align64([42.into(); STRIDE * H]);
+            let dst = Component::wrap_buf::<BD>(&mut wide.0, STRIDE);
+            // SAFETY: AVX2 is available.
+            unsafe { avg_avx2::<BD>(dst.with_offset::<BD>() + 4usize, a, b, W as i32, H as i32) };
+            assert!(wide.0 == expected.0, "AVX2 width {W}, max {max}");
+        }
     }
 
     #[test]

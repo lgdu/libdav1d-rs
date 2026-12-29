@@ -2806,6 +2806,51 @@ pub(crate) fn rav1d_recon_b_intra<BD: BitDepth>(
     }
 }
 
+// With zero displacement, one size/edge check covers all three planes.
+// The caller excludes warped, sub-8x8, blended, and compound predictions.
+fn try_copy_block<BD: BitDepth>(
+    f: &Rav1dFrameData,
+    pos: Bxy,
+    refidx: usize,
+    w: i32,
+    h: i32,
+) -> bool {
+    let p = &f.cur.p;
+    let r = &f.refp[refidx].p;
+    let (x, y) = (pos.x * 4, pos.y * 4);
+    if r.p.w != p.w || r.p.h != p.h || x + w > p.w || y + h > p.h {
+        return false;
+    }
+    let bd = BD::from_c(f.bitdepth_max);
+    let dst = &f.cur.data.as_ref().unwrap().data;
+    let src = &r.data.as_ref().unwrap().data;
+    let planes = if p.layout == Rav1dPixelLayout::I400 {
+        1
+    } else {
+        3
+    };
+    for pl in 0..planes {
+        let sx = (pl != 0 && p.layout != Rav1dPixelLayout::I444) as u8;
+        let sy = (pl != 0 && p.layout == Rav1dPixelLayout::I420) as u8;
+        let at = |plane: Rav1dPictureDataComponentOffset<'_>| {
+            (x >> sx) as isize + (y >> sy) as isize * plane.pixel_stride::<BD>()
+        };
+        let d = dst[pl].with_offset::<BD>();
+        let s = src[pl].with_offset::<BD>();
+        // All interpolation filters reduce to the same copy at (0, 0).
+        f.dsp.mc.mc[Filter2d::Bilinear].call::<BD>(
+            d + at(d),
+            s + at(s),
+            w >> sx,
+            h >> sy,
+            0,
+            0,
+            bd,
+        );
+    }
+    true
+}
+
 pub(crate) fn rav1d_recon_b_inter<BD: BitDepth>(
     f: &Rav1dFrameData,
     t: &mut Rav1dTaskContext,
@@ -2893,6 +2938,16 @@ pub(crate) fn rav1d_recon_b_inter<BD: BitDepth>(
                 )?;
             }
         }
+    } else if inter.comp_type.is_none()
+        && inter.nd.one_d.mv[0] == Mv::ZERO
+        && inter.motion_mode == MotionMode::Translation
+        && inter.interintra_type.is_none()
+        && bw4 >= 2
+        && bh4 >= 2
+        && (inter.inter_mode != GLOBALMV || f.gmv_warp_allowed[inter.r#ref[0] as usize] == 0)
+        && try_copy_block::<BD>(f, t.b, inter.r#ref[0] as usize, bw4 * 4, bh4 * 4)
+    {
+        t.tl_4x4_filter = inter.filter2d;
     } else if inter.comp_type == Some(CompInterType::Avg)
         && crate::mc::compound::try_avg::<BD>(f, t.b, inter, bw4 * 4, bh4 * 4)
     {
