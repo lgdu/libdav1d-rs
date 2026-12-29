@@ -147,7 +147,8 @@ fn decomp_tx(
     };
 }
 
-#[inline]
+// Keep the 4 KiB transform map off the stack of the common uniform case.
+#[inline(never)]
 fn mask_edges_inter(
     masks: &[[[[RelaxedAtomic<u16>; 2]; 3]; 32]; 2],
     by4: usize,
@@ -260,12 +261,13 @@ fn mask_edges_inter(
 }
 
 #[inline]
-fn mask_edges_intra(
+fn mask_edges_uniform(
     masks: &[[[[RelaxedAtomic<u16>; 2]; 3]; 32]; 2],
     by4: usize,
     bx4: usize,
     w4: usize,
     h4: usize,
+    skip: bool,
     tx: TxfmSize,
     a: &mut [u8],
     l: &mut [u8],
@@ -294,35 +296,37 @@ fn mask_edges_intra(
         masks[1][by4][cmp::min(thl4c, a[x]) as usize][sidx].update(|it| it | smask as u16);
     }
 
-    // inner (tx) left|right edges
-    let hstep = t_dim.w as usize;
-    let t = 1u32 << by4;
-    let inner = (((t as u64) << h4) - (t as u64)) as u32;
-    let inner = [inner as u16, (inner >> 16) as u16];
-    for x in (hstep..w4).step_by(hstep) {
-        // SAFETY: No other mutable references to this sub-slice exist on other
-        // threads.
-        if inner[0] != 0 {
-            masks[0][bx4 + x][twl4c as usize][0].update(|it| it | inner[0]);
+    if !skip {
+        // inner (tx) left|right edges
+        let hstep = t_dim.w as usize;
+        let t = 1u32 << by4;
+        let inner = (((t as u64) << h4) - (t as u64)) as u32;
+        let inner = [inner as u16, (inner >> 16) as u16];
+        for x in (hstep..w4).step_by(hstep) {
+            // SAFETY: No other mutable references to this sub-slice exist on other
+            // threads.
+            if inner[0] != 0 {
+                masks[0][bx4 + x][twl4c as usize][0].update(|it| it | inner[0]);
+            }
+            if inner[1] != 0 {
+                masks[0][bx4 + x][twl4c as usize][1].update(|it| it | inner[1]);
+            }
         }
-        if inner[1] != 0 {
-            masks[0][bx4 + x][twl4c as usize][1].update(|it| it | inner[1]);
-        }
-    }
 
-    //            top
-    // inner (tx) --- edges
-    //           bottom
-    let vstep = t_dim.h as usize;
-    let t = 1u32 << bx4;
-    let inner = (((t as u64) << w4) - (t as u64)) as u32;
-    let inner = [inner as u16, (inner >> 16) as u16];
-    for y in (vstep..h4).step_by(vstep) {
-        if inner[0] != 0 {
-            masks[1][by4 + y][thl4c as usize][0].update(|it| it | inner[0]);
-        }
-        if inner[1] != 0 {
-            masks[1][by4 + y][thl4c as usize][1].update(|it| it | inner[1]);
+        //            top
+        // inner (tx) --- edges
+        //           bottom
+        let vstep = t_dim.h as usize;
+        let t = 1u32 << bx4;
+        let inner = (((t as u64) << w4) - (t as u64)) as u32;
+        let inner = [inner as u16, (inner >> 16) as u16];
+        for y in (vstep..h4).step_by(vstep) {
+            if inner[0] != 0 {
+                masks[1][by4 + y][thl4c as usize][0].update(|it| it | inner[0]);
+            }
+            if inner[1] != 0 {
+                masks[1][by4 + y][thl4c as usize][1].update(|it| it | inner[1]);
+            }
         }
     }
 
@@ -462,7 +466,7 @@ pub(crate) fn rav1d_create_lf_mask_intra(
             level_cache_off += b4_stride;
         }
 
-        mask_edges_intra(&lflvl.filter_y, by4, bx4, bw4, bh4, ytx, ay, ly);
+        mask_edges_uniform(&lflvl.filter_y, by4, bx4, bw4, bh4, false, ytx, ay, ly);
     }
 
     let (auv, luv) = match aluv {
@@ -561,18 +565,24 @@ pub(crate) fn rav1d_create_lf_mask_inter(
             level_cache_off += b4_stride;
         }
 
-        mask_edges_inter(
-            &lflvl.filter_y,
-            by4,
-            bx4,
-            bw4,
-            bh4,
-            skip,
-            max_ytx,
-            tx_masks,
-            ay,
-            ly,
-        );
+        // No root transform is split. All transform widths and heights
+        // are constant, including the clipped block at a frame boundary.
+        if tx_masks[0] == 0 {
+            mask_edges_uniform(&lflvl.filter_y, by4, bx4, bw4, bh4, skip, max_ytx, ay, ly);
+        } else {
+            mask_edges_inter(
+                &lflvl.filter_y,
+                by4,
+                bx4,
+                bw4,
+                bh4,
+                skip,
+                max_ytx,
+                tx_masks,
+                ay,
+                ly,
+            );
+        }
     }
 
     let (auv, luv) = match aluv {
@@ -742,5 +752,55 @@ pub(crate) fn rav1d_calc_lf_values(
             segd.map(|segd| segd.delta_lf_v).unwrap_or(0),
             mr_deltas,
         );
+    }
+}
+
+#[test]
+fn uniform_masks_match_recursive_path() {
+    // Exercise square and rectangular transforms, truncated right/bottom
+    // edges and both sides of the boundary between the two u16 masks.
+    for idx in 0..TxfmSize::_NUM_RECT {
+        let tx = TxfmSize::from_repr(idx).unwrap();
+        let dim = &DAV1D_TXFM_DIMENSIONS[idx];
+        for skip in [false, true] {
+            for clip in [0, 1] {
+                let w = 2 * dim.w as usize - clip;
+                let h = 2 * dim.h as usize - clip;
+                let x = (32 - w) / 2;
+                let y = (32 - h) / 2;
+                let initial = std::array::from_fn::<_, 32, _>(|n| (n % 3) as u8);
+                let (mut a, mut l) = (initial, initial);
+                let (mut ref_a, mut ref_l) = (initial, initial);
+                let reference = Av1Filter::default();
+                let actual = Av1Filter::default();
+                mask_edges_inter(
+                    &reference.filter_y,
+                    y,
+                    x,
+                    w,
+                    h,
+                    skip,
+                    tx,
+                    &[0, 0],
+                    &mut ref_a,
+                    &mut ref_l,
+                );
+                mask_edges_uniform(&actual.filter_y, y, x, w, h, skip, tx, &mut a, &mut l);
+                assert_eq!((a, l), (ref_a, ref_l));
+                for dir in 0..2 {
+                    for edge in 0..32 {
+                        for class in 0..3 {
+                            for word in 0..2 {
+                                assert_eq!(
+                                    reference.filter_y[dir][edge][class][word].get(),
+                                    actual.filter_y[dir][edge][class][word].get(),
+                                    "tx={tx:?} skip={skip} clip={clip}"
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
 }

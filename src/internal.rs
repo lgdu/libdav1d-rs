@@ -11,7 +11,7 @@ use parking_lot::{Condvar, Mutex, RwLock, RwLockReadGuard};
 use strum::FromRepr;
 use zerocopy::{AsBytes, FromBytes, FromZeroes};
 
-use crate::align::{Align16, Align64, AlignedVec2, AlignedVec64};
+use crate::align::{Align16, Align64, AlignedVec2, AlignedVec64, FrameScratch};
 use crate::cdef::Rav1dCdefDSPContext;
 use crate::cdf::{CdfContext, CdfThreadContext};
 use crate::cpu::{rav1d_get_cpu_flags, CpuFlags};
@@ -523,14 +523,14 @@ impl CodedBlockInfo {
 #[derive(Default)]
 #[repr(C)]
 pub struct Pal {
-    data: DisjointMut<AlignedVec64<u8>>,
+    data: DisjointMut<FrameScratch>,
 }
 
 type PalArray<BD> = [[<BD as BitDepth>::Pixel; 8]; 3];
 
 impl Pal {
     pub fn resize(&mut self, n: usize) {
-        self.data.resize(n * 8 * 3, Default::default());
+        self.data.get_mut().prepare(n * 8 * 3);
     }
 
     pub fn is_empty(&self) -> bool {
@@ -540,7 +540,7 @@ impl Pal {
     pub fn index<'a: 'b, 'b, BD: BitDepth>(
         &'a self,
         index: usize,
-    ) -> DisjointImmutGuard<'b, AlignedVec64<u8>, PalArray<BD>> {
+    ) -> DisjointImmutGuard<'b, FrameScratch, PalArray<BD>> {
         self.data.element_as(index)
     }
 
@@ -558,7 +558,7 @@ impl Pal {
     pub fn index_mut<'a: 'b, 'b, BD: BitDepth>(
         &'a self,
         index: usize,
-    ) -> DisjointMutGuard<'b, AlignedVec64<u8>, PalArray<BD>> {
+    ) -> DisjointMutGuard<'b, FrameScratch, PalArray<BD>> {
         self.data.mut_element_as(index)
     }
 }
@@ -569,8 +569,10 @@ pub struct Rav1dFrameContextFrameThread {
     /// Indices: 0: reconstruction, 1: entropy.
     pub next_tile_row: [RelaxedAtomic<i32>; 2],
 
-    /// Indexed using `t.b.y * f.b4_stride + t.b.x`.
-    pub b: DisjointMut<Vec<Av1Block>>,
+    /// One compact block stream per tile superblock row. The entropy and
+    /// reconstruction tasks visit the leaves in identical partition order.
+    /// Lock once per row, never per block. Rows are independent.
+    pub block_rows: Vec<Mutex<Vec<Av1Block>>>,
 
     pub cbi: Vec<RelaxedAtomic<CodedBlockInfo>>,
 
@@ -581,10 +583,10 @@ pub struct Rav1dFrameContextFrameThread {
     pub pal: Pal,
 
     /// Iterated over inside tile state.
-    pub pal_idx: DisjointMut<AlignedVec64<u8>>,
+    pub pal_idx: DisjointMut<FrameScratch>,
 
-    /// [`AlignedVec64`]`<`[`DynCoef`]`>`
-    pub cf: DisjointMut<AlignedVec64<u8>>,
+    /// Transform coefficients, in bit-depth dependent units.
+    pub cf: DisjointMut<FrameScratch>,
 
     /// Start offsets per tile
     pub tile_start_off: Vec<u32>,
@@ -829,6 +831,8 @@ pub struct Rav1dTileStateFrameThread {
 pub struct Rav1dTileStateContext {
     pub cdf: CdfContext,
     pub msac: MsacContext,
+    // Used only by the tile entropy decoder, under the same lock as msac.
+    pub lr_ref: [Av1RestorationUnit; 3],
 }
 
 #[derive(Default)]
@@ -852,8 +856,6 @@ pub struct Rav1dTileState {
     pub last_delta_lf: RelaxedAtomic<[i8; 4]>,
     pub lflvlmem: RwLock<[Align16<[[[u8; 2]; 8]; 4]>; 8]>, /* [8 seg_id][4 dir][8 ref][2 is_gmv] */
     pub lflvl: RelaxedAtomic<TileStateRef>,
-
-    pub lr_ref: RwLock<[Av1RestorationUnit; 3]>,
 }
 
 #[derive(Clone, Copy, Default, FromRepr)]

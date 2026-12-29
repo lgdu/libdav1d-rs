@@ -1064,16 +1064,6 @@ fn decode_b(
         }
     }
 
-    let mut b_mem = Av1Block::default();
-    let b = if t.frame_thread.pass != 0 {
-        &mut *f
-            .frame_thread
-            .b
-            .index_mut((t.b.y as isize * f.b4_stride + t.b.x as isize) as usize)
-    } else {
-        &mut b_mem
-    };
-
     let ts = &f.ts[t.ts];
     let ta = &f.a[t.a];
     let bd_fn = f.bd_fn();
@@ -1097,7 +1087,8 @@ fn decode_b(
         && (bh4 > ss_ver || t.b.y & 1 != 0);
     let frame_type = f.frame_hdr.as_ref().unwrap().frame_type;
 
-    let FrameThreadPassState::First(ts_c) = pass else {
+    let FrameThreadPassState::First(ts_c, blocks) = pass else {
+        let b = pass.read_block()?;
         match &b.ii {
             Av1BlockIntraInter::Intra(intra) => {
                 (bd_fn.recon_b_intra)(f, t, None, bs, intra_edge_flags, b, intra);
@@ -1228,6 +1219,14 @@ fn decode_b(
     };
 
     let ts_c = &mut **ts_c;
+    let mut local_block;
+    let b = if let Some(blocks) = blocks {
+        blocks.push(Av1Block::default());
+        blocks.last_mut().unwrap()
+    } else {
+        local_block = Av1Block::default();
+        &mut local_block
+    };
 
     let cw4 = w4 + ss_hor >> ss_hor;
     let ch4 = h4 + ss_ver >> ss_ver;
@@ -3327,8 +3326,30 @@ fn decode_b(
 }
 
 enum FrameThreadPassState<'a> {
-    First(&'a mut Rav1dTileStateContext),
-    Second,
+    /// With a single frame context, reconstruct immediately and do not record.
+    First(&'a mut Rav1dTileStateContext, Option<&'a mut Vec<Av1Block>>),
+    Second(&'a [Av1Block]),
+}
+
+impl<'a> FrameThreadPassState<'a> {
+    /// A split shares its origin with its first descendant. Looking ahead
+    /// at the next leaf gives us its level and partition without a 4x4 grid.
+    fn peek_block(&self) -> Result<&'a Av1Block, ()> {
+        let Self::Second(blocks) = self else {
+            unreachable!()
+        };
+        blocks.first().ok_or(())
+    }
+
+    /// Advance only when decode_b visits a leaf, never when descending.
+    fn read_block(&mut self) -> Result<&'a Av1Block, ()> {
+        let Self::Second(blocks) = self else {
+            unreachable!()
+        };
+        let (block, rest) = blocks.split_first().ok_or(())?;
+        *blocks = rest;
+        Ok(block)
+    }
 }
 
 fn decode_sb(
@@ -3368,7 +3389,7 @@ fn decode_sb(
     let mut bx8 = 0;
     let mut by8 = 0;
     let ctx = match pass {
-        FrameThreadPassState::First(ts_c) => {
+        FrameThreadPassState::First(ts_c, _) => {
             #[expect(clippy::overly_complex_bool_expr, reason = "used for debugging")]
             if false && bl == BlockLevel::Bl64x64 {
                 println!(
@@ -3383,7 +3404,7 @@ fn decode_sb(
                 &mut **ts_c,
             ))
         }
-        FrameThreadPassState::Second => None,
+        FrameThreadPassState::Second(_) => None,
     };
 
     if have_h_split && have_v_split {
@@ -3413,10 +3434,7 @@ fn decode_sb(
                 );
             }
         } else {
-            let b = f
-                .frame_thread
-                .b
-                .index((t.b.y as isize * f.b4_stride + t.b.x as isize) as usize);
+            let b = pass.peek_block()?;
             bp = if b.bl == bl {
                 b.bp
             } else {
@@ -3587,10 +3605,7 @@ fn decode_sb(
                 );
             }
         } else {
-            let b = &f
-                .frame_thread
-                .b
-                .index((t.b.y as isize * f.b4_stride + t.b.x as isize) as usize);
+            let b = pass.peek_block()?;
             is_split = b.bl != bl;
         }
 
@@ -3645,10 +3660,7 @@ fn decode_sb(
                 );
             }
         } else {
-            let b = &f
-                .frame_thread
-                .b
-                .index((t.b.y as isize * f.b4_stride + t.b.x as isize) as usize);
+            let b = pass.peek_block()?;
             is_split = b.bl != bl;
         }
 
@@ -3679,7 +3691,7 @@ fn decode_sb(
         }
     }
 
-    if matches!(pass, FrameThreadPassState::First(_))
+    if matches!(pass, FrameThreadPassState::First(..))
         && (bp != BlockPartition::Split || bl == BlockLevel::Bl8x8)
     {
         CaseSet::<16, false>::many(
@@ -3857,7 +3869,7 @@ fn setup_tile(
             sgr_weights: [-32, 31],
             ..*lr
         };
-        ts.lr_ref.get_mut()[p] = *lr;
+        ts_c.lr_ref[p] = *lr;
     }
 
     if c.tc.len() > 1 {
@@ -3866,14 +3878,13 @@ fn setup_tile(
 }
 
 fn read_restoration_info(
-    ts: &Rav1dTileState,
+    ts_c: &mut Rav1dTileStateContext,
     lr: &mut Av1RestorationUnit,
     p: usize,
     frame_type: Rav1dRestorationType,
     debug_block_info: bool,
 ) {
-    let ts_c = &mut *ts.context.try_lock().unwrap();
-    let lr_ref = ts.lr_ref.try_read().unwrap()[p];
+    let lr_ref = ts_c.lr_ref[p];
 
     if frame_type == Rav1dRestorationType::Switchable {
         let filter = rav1d_msac_decode_symbol_adapt4(
@@ -3934,7 +3945,7 @@ fn read_restoration_info(
             lr.filter_h[1] = msac_decode_lr_subexp(ts_c, lr_ref.filter_h[1], 2, 23);
             lr.filter_h[2] = msac_decode_lr_subexp(ts_c, lr_ref.filter_h[2], 3, 17);
             lr.sgr_weights = lr_ref.sgr_weights;
-            ts.lr_ref.try_write().unwrap()[p] = *lr;
+            ts_c.lr_ref[p] = *lr;
             if debug_block_info {
                 println!(
                     "Post-lr_wiener[pl={},v[{},{},{}],h[{},{},{}]]: r={}",
@@ -3966,7 +3977,7 @@ fn read_restoration_info(
             };
             lr.filter_v = lr_ref.filter_v;
             lr.filter_h = lr_ref.filter_h;
-            ts.lr_ref.try_write().unwrap()[p] = *lr;
+            ts_c.lr_ref[p] = *lr;
             if debug_block_info {
                 println!(
                     "Post-lr_sgrproj[pl={},idx={},w[{},{}]]: r={}",
@@ -4032,10 +4043,18 @@ pub(crate) fn rav1d_decode_tile_sbrow(
         );
     }
 
-    if frame_hdr.frame_type.is_inter_or_switch() && c.fc.len() > 1 {
-        let sby = t.b.y - ts.tiling.row_start >> f.sb_shift;
-        *f.lowest_pixel_mem.index_mut(ts.lowest_pixel + sby as usize) = [[i32::MIN; 2]; 7];
-    }
+    let mut blocks = if c.fc.len() > 1 {
+        // The progress table already assigns a unique index to each
+        // (tile, superblock row). Reuse that layout for the block streams.
+        let sby = (t.b.y - ts.tiling.row_start) >> f.sb_shift;
+        let row = ts.lowest_pixel + sby as usize;
+        if frame_hdr.frame_type.is_inter_or_switch() {
+            *f.lowest_pixel_mem.index_mut(row) = [[i32::MIN; 2]; 7];
+        }
+        Some(f.frame_thread.block_rows[row].lock())
+    } else {
+        None
+    };
 
     reset_context(
         &mut t.l,
@@ -4049,27 +4068,27 @@ pub(crate) fn rav1d_decode_tile_sbrow(
             0
         };
         t.a = (off_2pass + col_sb128_start + tile_row * f.sb128w) as usize;
+        let mut pass = FrameThreadPassState::Second(blocks.as_deref().unwrap());
         for bx in (ts.tiling.col_start..ts.tiling.col_end).step_by(sb_step as usize) {
             t.b.x = bx;
             if c.flush.load(Ordering::Acquire) {
                 return Err(());
             }
-            decode_sb(
-                c,
-                t,
-                f,
-                &mut FrameThreadPassState::Second,
-                root_bl,
-                EdgeIndex::root(),
-            )?;
+            decode_sb(c, t, f, &mut pass, root_bl, EdgeIndex::root())?;
             if t.b.x & 16 != 0 || f.seq_hdr().sb128 != 0 {
                 t.a += 1;
             }
+        }
+        if !matches!(pass, FrameThreadPassState::Second([])) {
+            return Err(());
         }
         (f.bd_fn().backup_ipred_edge)(f, t);
         return Ok(());
     }
 
+    if let Some(blocks) = blocks.as_deref_mut() {
+        blocks.clear();
+    }
     if c.tc.len() > 1 && frame_hdr.use_ref_frame_mvs != 0 {
         c.dsp.refmvs.load_tmvs.call(
             &f.rf,
@@ -4086,6 +4105,9 @@ pub(crate) fn rav1d_decode_tile_sbrow(
     let sb128y = t.b.y >> 5;
     t.a = (col_sb128_start + tile_row * f.sb128w) as usize;
     t.lf_mask = Some((sb128y * f.sb128w + col_sb128_start) as usize);
+    // Entropy decoding is serial within a tile. Borrow the context once
+    // per row, including restoration syntax and the end-of-row checks.
+    let ts_c = &mut *ts.context.try_lock().unwrap();
     for bx in (ts.tiling.col_start..ts.tiling.col_end).step_by(sb_step as usize) {
         t.b.x = bx;
         if c.flush.load(Ordering::Acquire) {
@@ -4147,7 +4169,7 @@ pub(crate) fn rav1d_decode_tile_sbrow(
                         .try_write()
                         .unwrap();
 
-                    read_restoration_info(ts, &mut lr, p, frame_type, debug_block_info!(f, t.b));
+                    read_restoration_info(ts_c, &mut lr, p, frame_type, debug_block_info!(f, t.b));
                 }
             } else {
                 let x = 4 * t.b.x >> ss_hor;
@@ -4166,14 +4188,14 @@ pub(crate) fn rav1d_decode_tile_sbrow(
                     .try_write()
                     .unwrap();
 
-                read_restoration_info(ts, &mut lr, p, frame_type, debug_block_info!(f, t.b));
+                read_restoration_info(ts_c, &mut lr, p, frame_type, debug_block_info!(f, t.b));
             }
         }
         decode_sb(
             c,
             t,
             f,
-            &mut FrameThreadPassState::First(&mut f.ts[t.ts].context.try_lock().unwrap()),
+            &mut FrameThreadPassState::First(ts_c, blocks.as_deref_mut()),
             root_bl,
             EdgeIndex::root(),
         )?;
@@ -4183,10 +4205,7 @@ pub(crate) fn rav1d_decode_tile_sbrow(
         }
     }
 
-    if f.seq_hdr().ref_frame_mvs != 0
-        && c.tc.len() > 1
-        && f.frame_hdr().frame_type.is_inter_or_switch()
-    {
+    if c.tc.len() > 1 && f.mvs.is_some() {
         c.dsp.refmvs.save_tmvs.call(
             &t.rt,
             &f.rf,
@@ -4224,7 +4243,7 @@ pub(crate) fn rav1d_decode_tile_sbrow(
     );
 
     // error out on symbol decoder overread
-    if ts.context.try_lock().unwrap().msac.cnt <= -15 {
+    if ts_c.msac.cnt <= -15 {
         return Err(());
     }
 
@@ -4232,7 +4251,7 @@ pub(crate) fn rav1d_decode_tile_sbrow(
         && (t.b.y >> f.sb_shift) + 1
             >= f.frame_hdr().tiling.row_start_sb[tile_row as usize + 1].into()
     {
-        return check_trailing_bits_after_symbol_coder(&ts.context.try_lock().unwrap().msac);
+        return check_trailing_bits_after_symbol_coder(&ts_c.msac);
     }
     Ok(())
 }
@@ -4297,6 +4316,10 @@ pub(crate) fn rav1d_decode_frame_init(c: &Rav1dContext, fc: &Rav1dFrameContext) 
         f.lowest_pixel_mem
             .resize(lowest_pixel_mem_sz, Default::default());
 
+        f.frame_thread
+            .block_rows
+            .resize_with(lowest_pixel_mem_sz, Default::default);
+
         let mut lowest_pixel_offset = 0;
         for tile_row in 0..frame_hdr.tiling.rows as usize {
             let tile_row_base = tile_row * frame_hdr.tiling.cols as usize;
@@ -4319,7 +4342,7 @@ pub(crate) fn rav1d_decode_frame_init(c: &Rav1dContext, fc: &Rav1dFrameContext) 
         f.frame_thread
             .cf
             .get_mut()
-            .resize(cf_sz as usize * 128 * 128 / 2, 0);
+            .prepare(cf_sz as usize * 128 * 128 / 2);
 
         if frame_hdr.allow_screen_content_tools {
             // TODO: Fallible allocation
@@ -4331,7 +4354,8 @@ pub(crate) fn rav1d_decode_frame_init(c: &Rav1dContext, fc: &Rav1dFrameContext) 
             // TODO: Fallible allocation
             f.frame_thread
                 .pal_idx
-                .resize(pal_idx_sz as usize * 128 * 128 / 8, Default::default());
+                .get_mut()
+                .prepare(pal_idx_sz as usize * 128 * 128 / 8);
         } else if !f.frame_thread.pal.is_empty() {
             let _ = mem::take(&mut f.frame_thread.pal);
             let _ = mem::take(&mut f.frame_thread.pal_idx);
@@ -4444,12 +4468,6 @@ pub(crate) fn rav1d_decode_frame_init(c: &Rav1dContext, fc: &Rav1dFrameContext) 
     // over-allocate by 3 bytes since some of the SIMD implementations
     // index this from the level type and can thus over-read by up to 3 bytes.
     f.lf.level.resize(4 * num_sb128 as usize * 32 * 32 + 3, 0); // TODO: Fallible allocation
-    if c.fc.len() > 1 {
-        // TODO: Fallible allocation
-        f.frame_thread
-            .b
-            .resize_with(num_sb128 as usize * 32 * 32, Default::default);
-    }
 
     f.sr_sb128w = f.sr_cur.p.p.w + 127 >> 7;
     let lr_mask_sz = f.sr_sb128w * f.sb128h;
@@ -4710,7 +4728,7 @@ fn rav1d_decode_frame_main(c: &Rav1dContext, f: &mut Rav1dFrameData) -> Rav1dRes
                 t.ts = tile_row * cols + col;
                 rav1d_decode_tile_sbrow(c, &mut t, f).map_err(|()| Rav1dError::InvalidArgument)?;
             }
-            if f.frame_hdr().frame_type.is_inter_or_switch() {
+            if f.mvs.is_some() {
                 c.dsp
                     .refmvs
                     .save_tmvs
@@ -4739,7 +4757,7 @@ pub(crate) fn rav1d_decode_frame_exit(
     }
     let cf = f.frame_thread.cf.get_mut();
     if c.fc.len() > 1 && retval.is_err() {
-        cf.fill_with(Default::default);
+        cf.reset();
     }
 
     if retval.is_ok() && c.fc.len() > 1 && c.strict_std_compliance {
@@ -5123,12 +5141,16 @@ pub fn rav1d_submit_frame(c: &Rav1dContext, state: &mut Rav1dState) -> Rav1dResu
 
     // ref_mvs
     if frame_hdr.frame_type.is_inter_or_switch() || frame_hdr.allow_intrabc {
-        // TODO fallible allocation
-        f.mvs = Some(
+        // Only inter frames installed into a reference slot can supply
+        // motion vectors to later frames. Loading old references is independent.
+        let save_mvs = frame_hdr.frame_type.is_inter_or_switch()
+            && seq_hdr.ref_frame_mvs != 0
+            && frame_hdr.refresh_frame_flags != 0;
+        f.mvs = save_mvs.then(|| {
             (0..f.sb128h as usize * 16 * (f.b4_stride >> 1) as usize)
                 .map(|_| Default::default())
-                .collect(),
-        );
+                .collect()
+        });
         if !frame_hdr.allow_intrabc {
             for i in 0..7 {
                 f.refpoc[i] = f.refp[i].p.frame_hdr.as_ref().unwrap().frame_offset as c_uint;

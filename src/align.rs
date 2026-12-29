@@ -311,3 +311,70 @@ fn under_aligned_storage_fails() {
     // but statically we only ensure an alignment of 1).
     v.resize(1, 0u128);
 }
+
+/// Frame-local coefficient or palette workspace. Only the accessed transform
+/// blocks need physical backing. Vec<u8>'s zeroed allocation lets the allocator
+/// use demand-zero pages, unlike resizing an over-aligned Vec then filling it.
+#[derive(Default)]
+pub(crate) struct FrameScratch {
+    bytes: Vec<u8>,
+    offset: usize,
+    len: usize,
+}
+
+impl FrameScratch {
+    const ALIGN: usize = 64;
+
+    /// No data is live across a change of frame geometry. Reuse equal sizes
+    /// (inverse transforms clear the coefficients they consume), and release
+    /// oversized storage on downscales. A failed pass calls reset().
+    pub fn prepare(&mut self, len: usize) {
+        if self.len != len {
+            let bytes = vec![0; len.checked_add(Self::ALIGN - 1).expect("scratch overflow")];
+            let offset = bytes.as_ptr().align_offset(Self::ALIGN);
+            assert!(offset < Self::ALIGN);
+            *self = Self { bytes, offset, len };
+        }
+    }
+
+    pub fn reset(&mut self) {
+        *self = Self::default();
+    }
+}
+
+// SAFETY: prepare reserves len + 63 initialized bytes, with offset in 0..64.
+// The empty default has offset and len zero. The allocation never moves
+// during shared access. Vec::as_mut_ptr does not borrow the underlying slice.
+unsafe impl AsMutPtr for FrameScratch {
+    type Target = u8;
+
+    unsafe fn as_mut_ptr(ptr: *mut Self) -> *mut u8 {
+        // SAFETY: ptr is dereferenceable by contract. The offset is within
+        // the allocation (or zero for an empty Vec).
+        unsafe { (*ptr).bytes.as_mut_ptr().add((*ptr).offset) }
+    }
+
+    fn len(&self) -> usize {
+        self.len
+    }
+}
+
+#[test]
+fn frame_scratch_alignment_reuse_and_reset() {
+    use crate::disjoint_mut::DisjointMut;
+    let mut buf = DisjointMut::<FrameScratch>::default();
+    assert!(buf.is_empty());
+    for len in [1, 63, 64, 65, 65536, 8] {
+        buf.get_mut().prepare(len);
+        assert_eq!(buf.len(), len);
+        let ptr = buf.as_mut_ptr();
+        assert_eq!(ptr.align_offset(64), 0);
+        assert!(buf.index(..).iter().all(|&x| x == 0));
+        *buf.index_mut(len - 1) = 7;
+        buf.get_mut().prepare(len);
+        assert_eq!(ptr, buf.as_mut_ptr());
+        assert_eq!(*buf.index(len - 1), 7);
+        buf.get_mut().reset();
+        assert!(buf.is_empty());
+    }
+}

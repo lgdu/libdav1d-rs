@@ -573,18 +573,6 @@ pub enum Av1BlockIntraInter {
     Inter(Av1BlockInter),
 }
 
-impl Av1BlockIntraInter {
-    pub fn filter2d(&self) -> Filter2d {
-        // More optimal code if we use a default instead of just panicking.
-        match self {
-            Self::Inter(inter) => Some(inter),
-            _ => None,
-        }
-        .map(|inter| inter.filter2d)
-        .unwrap_or_default()
-    }
-}
-
 impl Default for Av1BlockIntraInter {
     fn default() -> Self {
         Self::Intra(Default::default())
