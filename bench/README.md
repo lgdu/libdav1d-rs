@@ -89,9 +89,54 @@ python3 bench/speed.py target/bench/single.json --candidate pgo --enforce
 
 对于 Android 真机，可用 `python3 bench/speed.py --android 360.json 720.json 1080.json --enforce` 汇总同一设备、同一套二进制的多份报告。生成命令见 [Android 单线程测试](../android/README.md#单独判断单线程速度)。
 
+## 360p 与单线程耗时目标
+
+[本轮报告](SMALL.md)沿用原有四段视频和 AOSP 汇编基线。每个版本单线程、单帧延迟，保留所有滤波。两批原始墙钟数据合并后共 64 轮。另用两段 360p 视频做 40 轮独立复测，不改变主测试中 360p 的权重。
+
+```sh
+python3 bench/speed.py bench/small-compare.json --append bench/small-paired.json \
+  --min-reduction-pct 15
+python3 bench/speed.py bench/small-360.json --reference previous
+```
+
+指定 `--min-reduction-pct 15` 会额外报告估计降幅是否超过 15%（`point_estimate_above_target`），以及 95% 区间下限是否也超过 15%（`lower_bound_above_target`）。加上 `--enforce` 时，只有下限严格超过指定值才返回成功。省略目标时仍只判断下限是否高于零。`run.py` 末尾的 `MISS` 沿用早期的速度和内存双目标，本轮只看 `speed.py`。
+
+按上文准备 AOSP、FFmpeg 测试片源、上游测试集和 llvm-tools-preview。在仓库根目录用 Bash 运行以下命令。PGO 用 464 个独立片源训练，只参与主测试的第一批。补测的 `frames_refs_short_signaling.ivf` 属于训练目录，补测只比较未使用 PGO 的版本。另用 32 轮只对照本版和上版 Rust，在这份报告中 `ref` 代表上版 Rust。
+
+```sh
+git worktree add --detach target/before-small 4dee0cd89a7cbf4f07e0352ab0564ef8ed3d3f13
+cargo build --locked --release --lib --manifest-path target/before-small/Cargo.toml
+cargo build --locked --release --lib
+data=target/upstream/tests/dav1d-test-data
+bash bench/pgo.sh "$data"/8-bit/{data,vq_suite,resize,features,mv,mfmv,svc}/*.ivf \
+  "$data"/10-bit/data/*.ivf
+samples=(target/bench/640x360-yuv420p.ivf target/bench/1280x720-yuv420p10le.ivf
+         target/bench/1920x1080-yuv420p.ivf "$data"/8-bit/sframe/autostitch-480p-240p-160p-10s.ivf)
+core=$(python3 bench/pick-cpu.py --rounds 3 2>target/bench/small-cpu.json)
+common=(--include target/aosp-src/include --ref-lib target/aosp-asm/src/libdav1d.a
+        --ref-label aosp-asm --threads 1 --delay 1 --cpu "$core")
+old=target/before-small/target/release/librav1d.a
+python3 bench/run.py "${common[@]}" --runs 16 --extra previous="$old" \
+  --extra pgo=target/pgo/release/librav1d.a \
+  --json target/bench/small-compare.json "${samples[@]}"
+python3 bench/run.py "${common[@]}" --runs 48 \
+  --json target/bench/small-paired.json "${samples[@]}"
+python3 bench/run.py "${common[@]}" --runs 40 --extra previous="$old" \
+  --json target/bench/small-360.json "${samples[0]}" \
+  "$data"/8-bit/features/frames_refs_short_signaling.ivf
+python3 bench/run.py --include target/aosp-src/include --ref-lib "$old" \
+  --ref-label previous-4dee0cd --threads 1 --delay 1 --cpu "$core" --runs 32 \
+  --json target/bench/small-previous.json "${samples[@]}"
+python3 bench/speed.py target/bench/small-previous.json
+python3 bench/speed.py target/bench/small-compare.json \
+  --append target/bench/small-paired.json --min-reduction-pct 15 --enforce
+```
+
+仓库内的 [obmc.ivf](../tests/fixtures/obmc.ivf) 覆盖 4:2:0 重叠块运动补偿和拆分色度预测，[tiny444.ivf](../tests/fixtures/tiny444.ivf) 覆盖 133×97 的 4:4:4 小块。运行 `cargo test --locked --test block_rows` 核对单线程与多线程的输出。追加 `--no-default-features --features bitdepth_8,bitdepth_16` 也能检查纯 Rust 路径。
+
 ## 动态分辨率与小块运动补偿
 
-[本轮结果](MC.md)比较默认 release、上版 Rust、可选的 PGO 构建与开启汇编的 AOSP。按上文准备 AOSP、FFmpeg 测试片源、上游测试集和 llvm-tools-preview。切换到本轮报告对应的仓库版本，在根目录用 Bash 运行。PGO 仅用于对照，训练使用 464 个其他视频，排除整个 `sframe` 目录和四段计时片源。训练和最终编译期间保持源码、工具链和编译选项一致。
+[上轮结果](MC.md)比较默认 release、上版 Rust、可选的 PGO 构建与开启汇编的 AOSP。按上文准备 AOSP、FFmpeg 测试片源、上游测试集和 llvm-tools-preview。切换到本轮报告对应的仓库版本，在根目录用 Bash 运行。PGO 仅用于对照，训练使用 464 个其他视频，排除整个 `sframe` 目录和四段计时片源。训练和最终编译期间保持源码、工具链和编译选项一致。
 
 ```sh
 git worktree add --detach target/before-mc 97d21e8ed78be7d1e2760b49795644e1a10ee4ed

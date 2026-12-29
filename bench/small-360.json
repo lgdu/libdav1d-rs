@@ -1,0 +1,2261 @@
+{
+  "reference": "aosp-asm",
+  "system": "Linux-6.18.64-x86_64-with-glibc2.41",
+  "cpu_affinity": [
+    2
+  ],
+  "driver_sha256": {
+    "ref": "443a6bbf0ad72c86f0220518fa6b15c0b4f9e926ee5c7eafb05e97ea564fbe5e",
+    "rust": "1ec4a4c2172b54d63bb492021ffd4e5d522044045437cccf5aa7855d5fe123e2",
+    "previous": "91747e719bb3db0c5c7c4d6e589e9fe2d3bb5197f13fdd695b37cf9a9c3a230f"
+  },
+  "settings": {
+    "ref": {
+      "threads": 1,
+      "max_frame_delay": 1
+    },
+    "rust": {
+      "threads": 1,
+      "max_frame_delay": 1
+    },
+    "previous": {
+      "threads": 1,
+      "max_frame_delay": 1
+    }
+  },
+  "samples": [
+    {
+      "file": "640x360-yuv420p.ivf",
+      "input_sha256": "3ec5f272d51a99eb013a63a7cd62f751d4d91467d0887049f698622c08aea312",
+      "frames": 120,
+      "yuv_sha256": "e904565be22ae650bc00db44c33cef661749a30568d68990dcb325d3e44cedd8",
+      "runs": {
+        "ref": [
+          {
+            "version": "0069f16",
+            "frame_delay": 1,
+            "frames": 120,
+            "wall_ns": 121547838,
+            "cpu_ns": 121483430,
+            "peak_kib": 5860,
+            "cpu_steal_ns": 30000000
+          },
+          {
+            "version": "0069f16",
+            "frame_delay": 1,
+            "frames": 120,
+            "wall_ns": 286174828,
+            "cpu_ns": 252659529,
+            "peak_kib": 5980,
+            "cpu_steal_ns": 120000000
+          },
+          {
+            "version": "0069f16",
+            "frame_delay": 1,
+            "frames": 120,
+            "wall_ns": 134780569,
+            "cpu_ns": 134784283,
+            "peak_kib": 5996,
+            "cpu_steal_ns": 40000000
+          },
+          {
+            "version": "0069f16",
+            "frame_delay": 1,
+            "frames": 120,
+            "wall_ns": 178799027,
+            "cpu_ns": 178792755,
+            "peak_kib": 6052,
+            "cpu_steal_ns": 70000000
+          },
+          {
+            "version": "0069f16",
+            "frame_delay": 1,
+            "frames": 120,
+            "wall_ns": 115204565,
+            "cpu_ns": 115210030,
+            "peak_kib": 5972,
+            "cpu_steal_ns": 20000000
+          },
+          {
+            "version": "0069f16",
+            "frame_delay": 1,
+            "frames": 120,
+            "wall_ns": 144234845,
+            "cpu_ns": 144219850,
+            "peak_kib": 5904,
+            "cpu_steal_ns": 40000000
+          },
+          {
+            "version": "0069f16",
+            "frame_delay": 1,
+            "frames": 120,
+            "wall_ns": 346489505,
+            "cpu_ns": 318028869,
+            "peak_kib": 6036,
+            "cpu_steal_ns": 160000000
+          },
+          {
+            "version": "0069f16",
+            "frame_delay": 1,
+            "frames": 120,
+            "wall_ns": 155094212,
+            "cpu_ns": 155099585,
+            "peak_kib": 6012,
+            "cpu_steal_ns": 50000000
+          },
+          {
+            "version": "0069f16",
+            "frame_delay": 1,
+            "frames": 120,
+            "wall_ns": 119131135,
+            "cpu_ns": 119136106,
+            "peak_kib": 5964,
+            "cpu_steal_ns": 30000000
+          },
+          {
+            "version": "0069f16",
+            "frame_delay": 1,
+            "frames": 120,
+            "wall_ns": 136130040,
+            "cpu_ns": 136134168,
+            "peak_kib": 6068,
+            "cpu_steal_ns": 40000000
+          },
+          {
+            "version": "0069f16",
+            "frame_delay": 1,
+            "frames": 120,
+            "wall_ns": 144310116,
+            "cpu_ns": 144321448,
+            "peak_kib": 5972,
+            "cpu_steal_ns": 40000000
+          },
+          {
+            "version": "0069f16",
+            "frame_delay": 1,
+            "frames": 120,
+            "wall_ns": 132938782,
+            "cpu_ns": 132425276,
+            "peak_kib": 6012,
+            "cpu_steal_ns": 40000000
+          },
+          {
+            "version": "0069f16",
+            "frame_delay": 1,
+            "frames": 120,
+            "wall_ns": 189917626,
+            "cpu_ns": 189958500,
+            "peak_kib": 6080,
+            "cpu_steal_ns": 90000000
+          },
+          {
+            "version": "0069f16",
+            "frame_delay": 1,
+            "frames": 120,
+            "wall_ns": 164551169,
+            "cpu_ns": 164555027,
+            "peak_kib": 6028,
+            "cpu_steal_ns": 60000000
+          },
+          {
+            "version": "0069f16",
+            "frame_delay": 1,
+            "frames": 120,
+            "wall_ns": 128149994,
+            "cpu_ns": 128120801,
+            "peak_kib": 5972,
+            "cpu_steal_ns": 30000000
+          },
+          {
+            "version": "0069f16",
+            "frame_delay": 1,
+            "frames": 120,
+            "wall_ns": 151713835,
+            "cpu_ns": 151707550,
+            "peak_kib": 5980,
+            "cpu_steal_ns": 60000000
+          },
+          {
+            "version": "0069f16",
+            "frame_delay": 1,
+            "frames": 120,
+            "wall_ns": 205148214,
+            "cpu_ns": 205152275,
+            "peak_kib": 5972,
+            "cpu_steal_ns": 100000000
+          },
+          {
+            "version": "0069f16",
+            "frame_delay": 1,
+            "frames": 120,
+            "wall_ns": 175868643,
+            "cpu_ns": 175852588,
+            "peak_kib": 5996,
+            "cpu_steal_ns": 80000000
+          },
+          {
+            "version": "0069f16",
+            "frame_delay": 1,
+            "frames": 120,
+            "wall_ns": 208014625,
+            "cpu_ns": 207981048,
+            "peak_kib": 5904,
+            "cpu_steal_ns": 100000000
+          },
+          {
+            "version": "0069f16",
+            "frame_delay": 1,
+            "frames": 120,
+            "wall_ns": 147785031,
+            "cpu_ns": 147791749,
+            "peak_kib": 5904,
+            "cpu_steal_ns": 40000000
+          },
+          {
+            "version": "0069f16",
+            "frame_delay": 1,
+            "frames": 120,
+            "wall_ns": 145602170,
+            "cpu_ns": 145361741,
+            "peak_kib": 6028,
+            "cpu_steal_ns": 50000000
+          },
+          {
+            "version": "0069f16",
+            "frame_delay": 1,
+            "frames": 120,
+            "wall_ns": 127304255,
+            "cpu_ns": 127309019,
+            "peak_kib": 5940,
+            "cpu_steal_ns": 30000000
+          },
+          {
+            "version": "0069f16",
+            "frame_delay": 1,
+            "frames": 120,
+            "wall_ns": 121696215,
+            "cpu_ns": 121704259,
+            "peak_kib": 6012,
+            "cpu_steal_ns": 20000000
+          },
+          {
+            "version": "0069f16",
+            "frame_delay": 1,
+            "frames": 120,
+            "wall_ns": 200368983,
+            "cpu_ns": 194079285,
+            "peak_kib": 5972,
+            "cpu_steal_ns": 100000000
+          },
+          {
+            "version": "0069f16",
+            "frame_delay": 1,
+            "frames": 120,
+            "wall_ns": 115053925,
+            "cpu_ns": 115058749,
+            "peak_kib": 5860,
+            "cpu_steal_ns": 30000000
+          },
+          {
+            "version": "0069f16",
+            "frame_delay": 1,
+            "frames": 120,
+            "wall_ns": 124878163,
+            "cpu_ns": 124883222,
+            "peak_kib": 6012,
+            "cpu_steal_ns": 30000000
+          },
+          {
+            "version": "0069f16",
+            "frame_delay": 1,
+            "frames": 120,
+            "wall_ns": 165849922,
+            "cpu_ns": 165854406,
+            "peak_kib": 5968,
+            "cpu_steal_ns": 60000000
+          },
+          {
+            "version": "0069f16",
+            "frame_delay": 1,
+            "frames": 120,
+            "wall_ns": 141419513,
+            "cpu_ns": 141423417,
+            "peak_kib": 5860,
+            "cpu_steal_ns": 40000000
+          },
+          {
+            "version": "0069f16",
+            "frame_delay": 1,
+            "frames": 120,
+            "wall_ns": 193102997,
+            "cpu_ns": 193107026,
+            "peak_kib": 5840,
+            "cpu_steal_ns": 90000000
+          },
+          {
+            "version": "0069f16",
+            "frame_delay": 1,
+            "frames": 120,
+            "wall_ns": 144886830,
+            "cpu_ns": 144707388,
+            "peak_kib": 5988,
+            "cpu_steal_ns": 50000000
+          },
+          {
+            "version": "0069f16",
+            "frame_delay": 1,
+            "frames": 120,
+            "wall_ns": 147267921,
+            "cpu_ns": 147274929,
+            "peak_kib": 5904,
+            "cpu_steal_ns": 50000000
+          },
+          {
+            "version": "0069f16",
+            "frame_delay": 1,
+            "frames": 120,
+            "wall_ns": 136574033,
+            "cpu_ns": 136479522,
+            "peak_kib": 5996,
+            "cpu_steal_ns": 40000000
+          },
+          {
+            "version": "0069f16",
+            "frame_delay": 1,
+            "frames": 120,
+            "wall_ns": 122772634,
+            "cpu_ns": 122777312,
+            "peak_kib": 5904,
+            "cpu_steal_ns": 20000000
+          },
+          {
+            "version": "0069f16",
+            "frame_delay": 1,
+            "frames": 120,
+            "wall_ns": 133751744,
+            "cpu_ns": 133756183,
+            "peak_kib": 6028,
+            "cpu_steal_ns": 40000000
+          },
+          {
+            "version": "0069f16",
+            "frame_delay": 1,
+            "frames": 120,
+            "wall_ns": 138621869,
+            "cpu_ns": 138627049,
+            "peak_kib": 5988,
+            "cpu_steal_ns": 40000000
+          },
+          {
+            "version": "0069f16",
+            "frame_delay": 1,
+            "frames": 120,
+            "wall_ns": 126575031,
+            "cpu_ns": 126580068,
+            "peak_kib": 5972,
+            "cpu_steal_ns": 30000000
+          },
+          {
+            "version": "0069f16",
+            "frame_delay": 1,
+            "frames": 120,
+            "wall_ns": 158178350,
+            "cpu_ns": 158157282,
+            "peak_kib": 5972,
+            "cpu_steal_ns": 50000000
+          },
+          {
+            "version": "0069f16",
+            "frame_delay": 1,
+            "frames": 120,
+            "wall_ns": 144092599,
+            "cpu_ns": 144096412,
+            "peak_kib": 5996,
+            "cpu_steal_ns": 50000000
+          },
+          {
+            "version": "0069f16",
+            "frame_delay": 1,
+            "frames": 120,
+            "wall_ns": 140648862,
+            "cpu_ns": 140467495,
+            "peak_kib": 5980,
+            "cpu_steal_ns": 50000000
+          },
+          {
+            "version": "0069f16",
+            "frame_delay": 1,
+            "frames": 120,
+            "wall_ns": 121646720,
+            "cpu_ns": 121647134,
+            "peak_kib": 5860,
+            "cpu_steal_ns": 10000000
+          }
+        ],
+        "rust": [
+          {
+            "version": "libdav1d-rs 1.1.1-lgdu.1",
+            "frame_delay": 1,
+            "frames": 120,
+            "wall_ns": 150660272,
+            "cpu_ns": 150657716,
+            "peak_kib": 7660,
+            "cpu_steal_ns": 60000000
+          },
+          {
+            "version": "libdav1d-rs 1.1.1-lgdu.1",
+            "frame_delay": 1,
+            "frames": 120,
+            "wall_ns": 101618751,
+            "cpu_ns": 101613276,
+            "peak_kib": 7744,
+            "cpu_steal_ns": 20000000
+          },
+          {
+            "version": "libdav1d-rs 1.1.1-lgdu.1",
+            "frame_delay": 1,
+            "frames": 120,
+            "wall_ns": 121399225,
+            "cpu_ns": 121404373,
+            "peak_kib": 7316,
+            "cpu_steal_ns": 30000000
+          },
+          {
+            "version": "libdav1d-rs 1.1.1-lgdu.1",
+            "frame_delay": 1,
+            "frames": 120,
+            "wall_ns": 171440783,
+            "cpu_ns": 171166250,
+            "peak_kib": 7604,
+            "cpu_steal_ns": 80000000
+          },
+          {
+            "version": "libdav1d-rs 1.1.1-lgdu.1",
+            "frame_delay": 1,
+            "frames": 120,
+            "wall_ns": 118762759,
+            "cpu_ns": 118766836,
+            "peak_kib": 7428,
+            "cpu_steal_ns": 40000000
+          },
+          {
+            "version": "libdav1d-rs 1.1.1-lgdu.1",
+            "frame_delay": 1,
+            "frames": 120,
+            "wall_ns": 153156506,
+            "cpu_ns": 153115345,
+            "peak_kib": 7700,
+            "cpu_steal_ns": 60000000
+          },
+          {
+            "version": "libdav1d-rs 1.1.1-lgdu.1",
+            "frame_delay": 1,
+            "frames": 120,
+            "wall_ns": 142360157,
+            "cpu_ns": 142365691,
+            "peak_kib": 7564,
+            "cpu_steal_ns": 80000000
+          },
+          {
+            "version": "libdav1d-rs 1.1.1-lgdu.1",
+            "frame_delay": 1,
+            "frames": 120,
+            "wall_ns": 145649933,
+            "cpu_ns": 145589376,
+            "peak_kib": 7728,
+            "cpu_steal_ns": 50000000
+          },
+          {
+            "version": "libdav1d-rs 1.1.1-lgdu.1",
+            "frame_delay": 1,
+            "frames": 120,
+            "wall_ns": 102566275,
+            "cpu_ns": 102571357,
+            "peak_kib": 7548,
+            "cpu_steal_ns": 10000000
+          },
+          {
+            "version": "libdav1d-rs 1.1.1-lgdu.1",
+            "frame_delay": 1,
+            "frames": 120,
+            "wall_ns": 153682396,
+            "cpu_ns": 153677698,
+            "peak_kib": 7556,
+            "cpu_steal_ns": 60000000
+          },
+          {
+            "version": "libdav1d-rs 1.1.1-lgdu.1",
+            "frame_delay": 1,
+            "frames": 120,
+            "wall_ns": 166622622,
+            "cpu_ns": 166626361,
+            "peak_kib": 7560,
+            "cpu_steal_ns": 80000000
+          },
+          {
+            "version": "libdav1d-rs 1.1.1-lgdu.1",
+            "frame_delay": 1,
+            "frames": 120,
+            "wall_ns": 205434339,
+            "cpu_ns": 205438335,
+            "peak_kib": 7604,
+            "cpu_steal_ns": 90000000
+          },
+          {
+            "version": "libdav1d-rs 1.1.1-lgdu.1",
+            "frame_delay": 1,
+            "frames": 120,
+            "wall_ns": 147030632,
+            "cpu_ns": 147033820,
+            "peak_kib": 7764,
+            "cpu_steal_ns": 50000000
+          },
+          {
+            "version": "libdav1d-rs 1.1.1-lgdu.1",
+            "frame_delay": 1,
+            "frames": 120,
+            "wall_ns": 117098302,
+            "cpu_ns": 117093805,
+            "peak_kib": 7560,
+            "cpu_steal_ns": 30000000
+          },
+          {
+            "version": "libdav1d-rs 1.1.1-lgdu.1",
+            "frame_delay": 1,
+            "frames": 120,
+            "wall_ns": 301810329,
+            "cpu_ns": 254995087,
+            "peak_kib": 7764,
+            "cpu_steal_ns": 130000000
+          },
+          {
+            "version": "libdav1d-rs 1.1.1-lgdu.1",
+            "frame_delay": 1,
+            "frames": 120,
+            "wall_ns": 113237782,
+            "cpu_ns": 113218315,
+            "peak_kib": 7412,
+            "cpu_steal_ns": 20000000
+          },
+          {
+            "version": "libdav1d-rs 1.1.1-lgdu.1",
+            "frame_delay": 1,
+            "frames": 120,
+            "wall_ns": 174997279,
+            "cpu_ns": 174970843,
+            "peak_kib": 7548,
+            "cpu_steal_ns": 80000000
+          },
+          {
+            "version": "libdav1d-rs 1.1.1-lgdu.1",
+            "frame_delay": 1,
+            "frames": 120,
+            "wall_ns": 159874156,
+            "cpu_ns": 159878633,
+            "peak_kib": 7608,
+            "cpu_steal_ns": 60000000
+          },
+          {
+            "version": "libdav1d-rs 1.1.1-lgdu.1",
+            "frame_delay": 1,
+            "frames": 120,
+            "wall_ns": 565110065,
+            "cpu_ns": 474101699,
+            "peak_kib": 7764,
+            "cpu_steal_ns": 320000000
+          },
+          {
+            "version": "libdav1d-rs 1.1.1-lgdu.1",
+            "frame_delay": 1,
+            "frames": 120,
+            "wall_ns": 98431859,
+            "cpu_ns": 98437588,
+            "peak_kib": 7604,
+            "cpu_steal_ns": 20000000
+          },
+          {
+            "version": "libdav1d-rs 1.1.1-lgdu.1",
+            "frame_delay": 1,
+            "frames": 120,
+            "wall_ns": 137845293,
+            "cpu_ns": 137802718,
+            "peak_kib": 7728,
+            "cpu_steal_ns": 50000000
+          },
+          {
+            "version": "libdav1d-rs 1.1.1-lgdu.1",
+            "frame_delay": 1,
+            "frames": 120,
+            "wall_ns": 102020179,
+            "cpu_ns": 102025781,
+            "peak_kib": 7460,
+            "cpu_steal_ns": 20000000
+          },
+          {
+            "version": "libdav1d-rs 1.1.1-lgdu.1",
+            "frame_delay": 1,
+            "frames": 120,
+            "wall_ns": 115617300,
+            "cpu_ns": 115624667,
+            "peak_kib": 7608,
+            "cpu_steal_ns": 30000000
+          },
+          {
+            "version": "libdav1d-rs 1.1.1-lgdu.1",
+            "frame_delay": 1,
+            "frames": 120,
+            "wall_ns": 124317188,
+            "cpu_ns": 124886306,
+            "peak_kib": 7560,
+            "cpu_steal_ns": 40000000
+          },
+          {
+            "version": "libdav1d-rs 1.1.1-lgdu.1",
+            "frame_delay": 1,
+            "frames": 120,
+            "wall_ns": 114679617,
+            "cpu_ns": 114684137,
+            "peak_kib": 7608,
+            "cpu_steal_ns": 20000000
+          },
+          {
+            "version": "libdav1d-rs 1.1.1-lgdu.1",
+            "frame_delay": 1,
+            "frames": 120,
+            "wall_ns": 118229092,
+            "cpu_ns": 118223061,
+            "peak_kib": 7412,
+            "cpu_steal_ns": 30000000
+          },
+          {
+            "version": "libdav1d-rs 1.1.1-lgdu.1",
+            "frame_delay": 1,
+            "frames": 120,
+            "wall_ns": 141123076,
+            "cpu_ns": 141127837,
+            "peak_kib": 7620,
+            "cpu_steal_ns": 50000000
+          },
+          {
+            "version": "libdav1d-rs 1.1.1-lgdu.1",
+            "frame_delay": 1,
+            "frames": 120,
+            "wall_ns": 127574077,
+            "cpu_ns": 127579757,
+            "peak_kib": 7556,
+            "cpu_steal_ns": 40000000
+          },
+          {
+            "version": "libdav1d-rs 1.1.1-lgdu.1",
+            "frame_delay": 1,
+            "frames": 120,
+            "wall_ns": 131800435,
+            "cpu_ns": 130387512,
+            "peak_kib": 7692,
+            "cpu_steal_ns": 40000000
+          },
+          {
+            "version": "libdav1d-rs 1.1.1-lgdu.1",
+            "frame_delay": 1,
+            "frames": 120,
+            "wall_ns": 145380655,
+            "cpu_ns": 145305357,
+            "peak_kib": 7636,
+            "cpu_steal_ns": 50000000
+          },
+          {
+            "version": "libdav1d-rs 1.1.1-lgdu.1",
+            "frame_delay": 1,
+            "frames": 120,
+            "wall_ns": 155111036,
+            "cpu_ns": 155083755,
+            "peak_kib": 7728,
+            "cpu_steal_ns": 60000000
+          },
+          {
+            "version": "libdav1d-rs 1.1.1-lgdu.1",
+            "frame_delay": 1,
+            "frames": 120,
+            "wall_ns": 119496640,
+            "cpu_ns": 119502031,
+            "peak_kib": 7364,
+            "cpu_steal_ns": 40000000
+          },
+          {
+            "version": "libdav1d-rs 1.1.1-lgdu.1",
+            "frame_delay": 1,
+            "frames": 120,
+            "wall_ns": 346646576,
+            "cpu_ns": 270732588,
+            "peak_kib": 7636,
+            "cpu_steal_ns": 100000000
+          },
+          {
+            "version": "libdav1d-rs 1.1.1-lgdu.1",
+            "frame_delay": 1,
+            "frames": 120,
+            "wall_ns": 108304764,
+            "cpu_ns": 108310597,
+            "peak_kib": 7632,
+            "cpu_steal_ns": 20000000
+          },
+          {
+            "version": "libdav1d-rs 1.1.1-lgdu.1",
+            "frame_delay": 1,
+            "frames": 120,
+            "wall_ns": 122461820,
+            "cpu_ns": 122466093,
+            "peak_kib": 7712,
+            "cpu_steal_ns": 30000000
+          },
+          {
+            "version": "libdav1d-rs 1.1.1-lgdu.1",
+            "frame_delay": 1,
+            "frames": 120,
+            "wall_ns": 119365681,
+            "cpu_ns": 119371356,
+            "peak_kib": 7632,
+            "cpu_steal_ns": 40000000
+          },
+          {
+            "version": "libdav1d-rs 1.1.1-lgdu.1",
+            "frame_delay": 1,
+            "frames": 120,
+            "wall_ns": 107033018,
+            "cpu_ns": 107028640,
+            "peak_kib": 7508,
+            "cpu_steal_ns": 30000000
+          },
+          {
+            "version": "libdav1d-rs 1.1.1-lgdu.1",
+            "frame_delay": 1,
+            "frames": 120,
+            "wall_ns": 117222710,
+            "cpu_ns": 117194105,
+            "peak_kib": 7636,
+            "cpu_steal_ns": 30000000
+          },
+          {
+            "version": "libdav1d-rs 1.1.1-lgdu.1",
+            "frame_delay": 1,
+            "frames": 120,
+            "wall_ns": 159257243,
+            "cpu_ns": 121252305,
+            "peak_kib": 7764,
+            "cpu_steal_ns": 10000000
+          },
+          {
+            "version": "libdav1d-rs 1.1.1-lgdu.1",
+            "frame_delay": 1,
+            "frames": 120,
+            "wall_ns": 115217707,
+            "cpu_ns": 115185734,
+            "peak_kib": 7604,
+            "cpu_steal_ns": 0
+          }
+        ],
+        "previous": [
+          {
+            "version": "libdav1d-rs 1.1.1-lgdu.1",
+            "frame_delay": 1,
+            "frames": 120,
+            "wall_ns": 130693428,
+            "cpu_ns": 130698359,
+            "peak_kib": 7764,
+            "cpu_steal_ns": 30000000
+          },
+          {
+            "version": "libdav1d-rs 1.1.1-lgdu.1",
+            "frame_delay": 1,
+            "frames": 120,
+            "wall_ns": 142859261,
+            "cpu_ns": 142863872,
+            "peak_kib": 7764,
+            "cpu_steal_ns": 40000000
+          },
+          {
+            "version": "libdav1d-rs 1.1.1-lgdu.1",
+            "frame_delay": 1,
+            "frames": 120,
+            "wall_ns": 156756303,
+            "cpu_ns": 156726983,
+            "peak_kib": 7412,
+            "cpu_steal_ns": 50000000
+          },
+          {
+            "version": "libdav1d-rs 1.1.1-lgdu.1",
+            "frame_delay": 1,
+            "frames": 120,
+            "wall_ns": 180194452,
+            "cpu_ns": 180200771,
+            "peak_kib": 7560,
+            "cpu_steal_ns": 70000000
+          },
+          {
+            "version": "libdav1d-rs 1.1.1-lgdu.1",
+            "frame_delay": 1,
+            "frames": 120,
+            "wall_ns": 127927653,
+            "cpu_ns": 127892897,
+            "peak_kib": 7504,
+            "cpu_steal_ns": 30000000
+          },
+          {
+            "version": "libdav1d-rs 1.1.1-lgdu.1",
+            "frame_delay": 1,
+            "frames": 120,
+            "wall_ns": 135834604,
+            "cpu_ns": 135641152,
+            "peak_kib": 7700,
+            "cpu_steal_ns": 40000000
+          },
+          {
+            "version": "libdav1d-rs 1.1.1-lgdu.1",
+            "frame_delay": 1,
+            "frames": 120,
+            "wall_ns": 171011941,
+            "cpu_ns": 171021420,
+            "peak_kib": 7504,
+            "cpu_steal_ns": 70000000
+          },
+          {
+            "version": "libdav1d-rs 1.1.1-lgdu.1",
+            "frame_delay": 1,
+            "frames": 120,
+            "wall_ns": 181664027,
+            "cpu_ns": 181564732,
+            "peak_kib": 7764,
+            "cpu_steal_ns": 70000000
+          },
+          {
+            "version": "libdav1d-rs 1.1.1-lgdu.1",
+            "frame_delay": 1,
+            "frames": 120,
+            "wall_ns": 144496627,
+            "cpu_ns": 144466038,
+            "peak_kib": 7728,
+            "cpu_steal_ns": 50000000
+          },
+          {
+            "version": "libdav1d-rs 1.1.1-lgdu.1",
+            "frame_delay": 1,
+            "frames": 120,
+            "wall_ns": 133706463,
+            "cpu_ns": 133640009,
+            "peak_kib": 7560,
+            "cpu_steal_ns": 40000000
+          },
+          {
+            "version": "libdav1d-rs 1.1.1-lgdu.1",
+            "frame_delay": 1,
+            "frames": 120,
+            "wall_ns": 392589276,
+            "cpu_ns": 365347894,
+            "peak_kib": 7564,
+            "cpu_steal_ns": 200000000
+          },
+          {
+            "version": "libdav1d-rs 1.1.1-lgdu.1",
+            "frame_delay": 1,
+            "frames": 120,
+            "wall_ns": 165668122,
+            "cpu_ns": 165659812,
+            "peak_kib": 7604,
+            "cpu_steal_ns": 60000000
+          },
+          {
+            "version": "libdav1d-rs 1.1.1-lgdu.1",
+            "frame_delay": 1,
+            "frames": 120,
+            "wall_ns": 163021592,
+            "cpu_ns": 163025630,
+            "peak_kib": 7704,
+            "cpu_steal_ns": 70000000
+          },
+          {
+            "version": "libdav1d-rs 1.1.1-lgdu.1",
+            "frame_delay": 1,
+            "frames": 120,
+            "wall_ns": 132092051,
+            "cpu_ns": 132083843,
+            "peak_kib": 7604,
+            "cpu_steal_ns": 40000000
+          },
+          {
+            "version": "libdav1d-rs 1.1.1-lgdu.1",
+            "frame_delay": 1,
+            "frames": 120,
+            "wall_ns": 148157262,
+            "cpu_ns": 148160829,
+            "peak_kib": 7560,
+            "cpu_steal_ns": 50000000
+          },
+          {
+            "version": "libdav1d-rs 1.1.1-lgdu.1",
+            "frame_delay": 1,
+            "frames": 120,
+            "wall_ns": 141920958,
+            "cpu_ns": 141927198,
+            "peak_kib": 7700,
+            "cpu_steal_ns": 40000000
+          },
+          {
+            "version": "libdav1d-rs 1.1.1-lgdu.1",
+            "frame_delay": 1,
+            "frames": 120,
+            "wall_ns": 119399312,
+            "cpu_ns": 119404565,
+            "peak_kib": 7604,
+            "cpu_steal_ns": 30000000
+          },
+          {
+            "version": "libdav1d-rs 1.1.1-lgdu.1",
+            "frame_delay": 1,
+            "frames": 120,
+            "wall_ns": 195856765,
+            "cpu_ns": 195854683,
+            "peak_kib": 7768,
+            "cpu_steal_ns": 90000000
+          },
+          {
+            "version": "libdav1d-rs 1.1.1-lgdu.1",
+            "frame_delay": 1,
+            "frames": 120,
+            "wall_ns": 120033439,
+            "cpu_ns": 120039470,
+            "peak_kib": 7560,
+            "cpu_steal_ns": 20000000
+          },
+          {
+            "version": "libdav1d-rs 1.1.1-lgdu.1",
+            "frame_delay": 1,
+            "frames": 120,
+            "wall_ns": 173417151,
+            "cpu_ns": 173345649,
+            "peak_kib": 7652,
+            "cpu_steal_ns": 70000000
+          },
+          {
+            "version": "libdav1d-rs 1.1.1-lgdu.1",
+            "frame_delay": 1,
+            "frames": 120,
+            "wall_ns": 149500918,
+            "cpu_ns": 149505711,
+            "peak_kib": 7704,
+            "cpu_steal_ns": 50000000
+          },
+          {
+            "version": "libdav1d-rs 1.1.1-lgdu.1",
+            "frame_delay": 1,
+            "frames": 120,
+            "wall_ns": 128717036,
+            "cpu_ns": 128686370,
+            "peak_kib": 7768,
+            "cpu_steal_ns": 30000000
+          },
+          {
+            "version": "libdav1d-rs 1.1.1-lgdu.1",
+            "frame_delay": 1,
+            "frames": 120,
+            "wall_ns": 208510569,
+            "cpu_ns": 208513585,
+            "peak_kib": 7692,
+            "cpu_steal_ns": 100000000
+          },
+          {
+            "version": "libdav1d-rs 1.1.1-lgdu.1",
+            "frame_delay": 1,
+            "frames": 120,
+            "wall_ns": 211018168,
+            "cpu_ns": 199439859,
+            "peak_kib": 7732,
+            "cpu_steal_ns": 60000000
+          },
+          {
+            "version": "libdav1d-rs 1.1.1-lgdu.1",
+            "frame_delay": 1,
+            "frames": 120,
+            "wall_ns": 119393459,
+            "cpu_ns": 119398592,
+            "peak_kib": 7668,
+            "cpu_steal_ns": 30000000
+          },
+          {
+            "version": "libdav1d-rs 1.1.1-lgdu.1",
+            "frame_delay": 1,
+            "frames": 120,
+            "wall_ns": 104288169,
+            "cpu_ns": 104265945,
+            "peak_kib": 7620,
+            "cpu_steal_ns": 10000000
+          },
+          {
+            "version": "libdav1d-rs 1.1.1-lgdu.1",
+            "frame_delay": 1,
+            "frames": 120,
+            "wall_ns": 144364028,
+            "cpu_ns": 144335509,
+            "peak_kib": 7428,
+            "cpu_steal_ns": 40000000
+          },
+          {
+            "version": "libdav1d-rs 1.1.1-lgdu.1",
+            "frame_delay": 1,
+            "frames": 120,
+            "wall_ns": 165067208,
+            "cpu_ns": 165051356,
+            "peak_kib": 7704,
+            "cpu_steal_ns": 60000000
+          },
+          {
+            "version": "libdav1d-rs 1.1.1-lgdu.1",
+            "frame_delay": 1,
+            "frames": 120,
+            "wall_ns": 167662501,
+            "cpu_ns": 167594703,
+            "peak_kib": 7692,
+            "cpu_steal_ns": 60000000
+          },
+          {
+            "version": "libdav1d-rs 1.1.1-lgdu.1",
+            "frame_delay": 1,
+            "frames": 120,
+            "wall_ns": 162877727,
+            "cpu_ns": 162886835,
+            "peak_kib": 7596,
+            "cpu_steal_ns": 60000000
+          },
+          {
+            "version": "libdav1d-rs 1.1.1-lgdu.1",
+            "frame_delay": 1,
+            "frames": 120,
+            "wall_ns": 169535811,
+            "cpu_ns": 169540174,
+            "peak_kib": 7692,
+            "cpu_steal_ns": 60000000
+          },
+          {
+            "version": "libdav1d-rs 1.1.1-lgdu.1",
+            "frame_delay": 1,
+            "frames": 120,
+            "wall_ns": 128556674,
+            "cpu_ns": 128561092,
+            "peak_kib": 7564,
+            "cpu_steal_ns": 20000000
+          },
+          {
+            "version": "libdav1d-rs 1.1.1-lgdu.1",
+            "frame_delay": 1,
+            "frames": 120,
+            "wall_ns": 145863419,
+            "cpu_ns": 145899057,
+            "peak_kib": 7604,
+            "cpu_steal_ns": 50000000
+          },
+          {
+            "version": "libdav1d-rs 1.1.1-lgdu.1",
+            "frame_delay": 1,
+            "frames": 120,
+            "wall_ns": 154097664,
+            "cpu_ns": 154081518,
+            "peak_kib": 7672,
+            "cpu_steal_ns": 40000000
+          },
+          {
+            "version": "libdav1d-rs 1.1.1-lgdu.1",
+            "frame_delay": 1,
+            "frames": 120,
+            "wall_ns": 148189582,
+            "cpu_ns": 147973180,
+            "peak_kib": 7700,
+            "cpu_steal_ns": 50000000
+          },
+          {
+            "version": "libdav1d-rs 1.1.1-lgdu.1",
+            "frame_delay": 1,
+            "frames": 120,
+            "wall_ns": 120122383,
+            "cpu_ns": 119315101,
+            "peak_kib": 7740,
+            "cpu_steal_ns": 20000000
+          },
+          {
+            "version": "libdav1d-rs 1.1.1-lgdu.1",
+            "frame_delay": 1,
+            "frames": 120,
+            "wall_ns": 130400444,
+            "cpu_ns": 130405298,
+            "peak_kib": 7564,
+            "cpu_steal_ns": 30000000
+          },
+          {
+            "version": "libdav1d-rs 1.1.1-lgdu.1",
+            "frame_delay": 1,
+            "frames": 120,
+            "wall_ns": 180030833,
+            "cpu_ns": 180034359,
+            "peak_kib": 7684,
+            "cpu_steal_ns": 80000000
+          },
+          {
+            "version": "libdav1d-rs 1.1.1-lgdu.1",
+            "frame_delay": 1,
+            "frames": 120,
+            "wall_ns": 130464746,
+            "cpu_ns": 130445332,
+            "peak_kib": 7560,
+            "cpu_steal_ns": 30000000
+          },
+          {
+            "version": "libdav1d-rs 1.1.1-lgdu.1",
+            "frame_delay": 1,
+            "frames": 120,
+            "wall_ns": 146192780,
+            "cpu_ns": 146198306,
+            "peak_kib": 7560,
+            "cpu_steal_ns": 10000000
+          }
+        ]
+      },
+      "median": {
+        "ref": {
+          "wall_ns": 144163722.0,
+          "peak_kib": 5976.0,
+          "cpu_ns": 144158131.0
+        },
+        "rust": {
+          "wall_ns": 129687256.0,
+          "peak_kib": 7608.0,
+          "cpu_ns": 126233031.5
+        },
+        "previous": {
+          "wall_ns": 147175021.0,
+          "peak_kib": 7660.0,
+          "cpu_ns": 147085743.0
+        }
+      },
+      "reduction_pct": {
+        "wall_ns": 10.04168441211583,
+        "peak_kib": -27.309236947791163
+      },
+      "passed": false
+    },
+    {
+      "file": "frames_refs_short_signaling.ivf",
+      "input_sha256": "d9136e7e427a1ec1423823f1d8cee37ed0aa354d16bb6607feb5413436810918",
+      "frames": 50,
+      "yuv_sha256": "5d1d1223ba5eb0da2b1911bf46db877c14a03029e5a606378820f6f65c2d7034",
+      "runs": {
+        "ref": [
+          {
+            "version": "0069f16",
+            "frame_delay": 1,
+            "frames": 50,
+            "wall_ns": 71718322,
+            "cpu_ns": 71691628,
+            "peak_kib": 6124,
+            "cpu_steal_ns": 20000000
+          },
+          {
+            "version": "0069f16",
+            "frame_delay": 1,
+            "frames": 50,
+            "wall_ns": 66046260,
+            "cpu_ns": 66050659,
+            "peak_kib": 6092,
+            "cpu_steal_ns": 20000000
+          },
+          {
+            "version": "0069f16",
+            "frame_delay": 1,
+            "frames": 50,
+            "wall_ns": 76286790,
+            "cpu_ns": 76292338,
+            "peak_kib": 6208,
+            "cpu_steal_ns": 20000000
+          },
+          {
+            "version": "0069f16",
+            "frame_delay": 1,
+            "frames": 50,
+            "wall_ns": 66180638,
+            "cpu_ns": 66187508,
+            "peak_kib": 6108,
+            "cpu_steal_ns": 20000000
+          },
+          {
+            "version": "0069f16",
+            "frame_delay": 1,
+            "frames": 50,
+            "wall_ns": 55009750,
+            "cpu_ns": 55015009,
+            "peak_kib": 6140,
+            "cpu_steal_ns": 10000000
+          },
+          {
+            "version": "0069f16",
+            "frame_delay": 1,
+            "frames": 50,
+            "wall_ns": 51239275,
+            "cpu_ns": 51245246,
+            "peak_kib": 6092,
+            "cpu_steal_ns": 0
+          },
+          {
+            "version": "0069f16",
+            "frame_delay": 1,
+            "frames": 50,
+            "wall_ns": 54511990,
+            "cpu_ns": 54517428,
+            "peak_kib": 6140,
+            "cpu_steal_ns": 10000000
+          },
+          {
+            "version": "0069f16",
+            "frame_delay": 1,
+            "frames": 50,
+            "wall_ns": 92819607,
+            "cpu_ns": 92808918,
+            "peak_kib": 6052,
+            "cpu_steal_ns": 40000000
+          },
+          {
+            "version": "0069f16",
+            "frame_delay": 1,
+            "frames": 50,
+            "wall_ns": 211442569,
+            "cpu_ns": 179342690,
+            "peak_kib": 6108,
+            "cpu_steal_ns": 90000000
+          },
+          {
+            "version": "0069f16",
+            "frame_delay": 1,
+            "frames": 50,
+            "wall_ns": 71993317,
+            "cpu_ns": 71999166,
+            "peak_kib": 6108,
+            "cpu_steal_ns": 10000000
+          },
+          {
+            "version": "0069f16",
+            "frame_delay": 1,
+            "frames": 50,
+            "wall_ns": 80949310,
+            "cpu_ns": 80954840,
+            "peak_kib": 6108,
+            "cpu_steal_ns": 30000000
+          },
+          {
+            "version": "0069f16",
+            "frame_delay": 1,
+            "frames": 50,
+            "wall_ns": 66782941,
+            "cpu_ns": 66752614,
+            "peak_kib": 6108,
+            "cpu_steal_ns": 20000000
+          },
+          {
+            "version": "0069f16",
+            "frame_delay": 1,
+            "frames": 50,
+            "wall_ns": 76991191,
+            "cpu_ns": 76997597,
+            "peak_kib": 6012,
+            "cpu_steal_ns": 20000000
+          },
+          {
+            "version": "0069f16",
+            "frame_delay": 1,
+            "frames": 50,
+            "wall_ns": 61999669,
+            "cpu_ns": 62005286,
+            "peak_kib": 6080,
+            "cpu_steal_ns": 10000000
+          },
+          {
+            "version": "0069f16",
+            "frame_delay": 1,
+            "frames": 50,
+            "wall_ns": 115145289,
+            "cpu_ns": 115142851,
+            "peak_kib": 6068,
+            "cpu_steal_ns": 60000000
+          },
+          {
+            "version": "0069f16",
+            "frame_delay": 1,
+            "frames": 50,
+            "wall_ns": 67200120,
+            "cpu_ns": 67186541,
+            "peak_kib": 6108,
+            "cpu_steal_ns": 20000000
+          },
+          {
+            "version": "0069f16",
+            "frame_delay": 1,
+            "frames": 50,
+            "wall_ns": 176218651,
+            "cpu_ns": 155436764,
+            "peak_kib": 6080,
+            "cpu_steal_ns": 70000000
+          },
+          {
+            "version": "0069f16",
+            "frame_delay": 1,
+            "frames": 50,
+            "wall_ns": 63106357,
+            "cpu_ns": 62827500,
+            "peak_kib": 6080,
+            "cpu_steal_ns": 20000000
+          },
+          {
+            "version": "0069f16",
+            "frame_delay": 1,
+            "frames": 50,
+            "wall_ns": 56384222,
+            "cpu_ns": 56392590,
+            "peak_kib": 6100,
+            "cpu_steal_ns": 10000000
+          },
+          {
+            "version": "0069f16",
+            "frame_delay": 1,
+            "frames": 50,
+            "wall_ns": 58453177,
+            "cpu_ns": 58458220,
+            "peak_kib": 6052,
+            "cpu_steal_ns": 10000000
+          },
+          {
+            "version": "0069f16",
+            "frame_delay": 1,
+            "frames": 50,
+            "wall_ns": 77665439,
+            "cpu_ns": 77695547,
+            "peak_kib": 6116,
+            "cpu_steal_ns": 20000000
+          },
+          {
+            "version": "0069f16",
+            "frame_delay": 1,
+            "frames": 50,
+            "wall_ns": 62351731,
+            "cpu_ns": 62356940,
+            "peak_kib": 6076,
+            "cpu_steal_ns": 10000000
+          },
+          {
+            "version": "0069f16",
+            "frame_delay": 1,
+            "frames": 50,
+            "wall_ns": 89575316,
+            "cpu_ns": 89568583,
+            "peak_kib": 6088,
+            "cpu_steal_ns": 40000000
+          },
+          {
+            "version": "0069f16",
+            "frame_delay": 1,
+            "frames": 50,
+            "wall_ns": 72952203,
+            "cpu_ns": 72957031,
+            "peak_kib": 6156,
+            "cpu_steal_ns": 20000000
+          },
+          {
+            "version": "0069f16",
+            "frame_delay": 1,
+            "frames": 50,
+            "wall_ns": 57392603,
+            "cpu_ns": 57398477,
+            "peak_kib": 6108,
+            "cpu_steal_ns": 10000000
+          },
+          {
+            "version": "0069f16",
+            "frame_delay": 1,
+            "frames": 50,
+            "wall_ns": 204157210,
+            "cpu_ns": 163262460,
+            "peak_kib": 6092,
+            "cpu_steal_ns": 80000000
+          },
+          {
+            "version": "0069f16",
+            "frame_delay": 1,
+            "frames": 50,
+            "wall_ns": 63214030,
+            "cpu_ns": 63220696,
+            "peak_kib": 6140,
+            "cpu_steal_ns": 10000000
+          },
+          {
+            "version": "0069f16",
+            "frame_delay": 1,
+            "frames": 50,
+            "wall_ns": 72361352,
+            "cpu_ns": 72367064,
+            "peak_kib": 6100,
+            "cpu_steal_ns": 20000000
+          },
+          {
+            "version": "0069f16",
+            "frame_delay": 1,
+            "frames": 50,
+            "wall_ns": 60515281,
+            "cpu_ns": 60520315,
+            "peak_kib": 6108,
+            "cpu_steal_ns": 10000000
+          },
+          {
+            "version": "0069f16",
+            "frame_delay": 1,
+            "frames": 50,
+            "wall_ns": 78697315,
+            "cpu_ns": 78702606,
+            "peak_kib": 6108,
+            "cpu_steal_ns": 20000000
+          },
+          {
+            "version": "0069f16",
+            "frame_delay": 1,
+            "frames": 50,
+            "wall_ns": 63052431,
+            "cpu_ns": 63078699,
+            "peak_kib": 6108,
+            "cpu_steal_ns": 10000000
+          },
+          {
+            "version": "0069f16",
+            "frame_delay": 1,
+            "frames": 50,
+            "wall_ns": 61308451,
+            "cpu_ns": 61315023,
+            "peak_kib": 6080,
+            "cpu_steal_ns": 10000000
+          },
+          {
+            "version": "0069f16",
+            "frame_delay": 1,
+            "frames": 50,
+            "wall_ns": 62428746,
+            "cpu_ns": 62435266,
+            "peak_kib": 6124,
+            "cpu_steal_ns": 10000000
+          },
+          {
+            "version": "0069f16",
+            "frame_delay": 1,
+            "frames": 50,
+            "wall_ns": 65117560,
+            "cpu_ns": 65123078,
+            "peak_kib": 6068,
+            "cpu_steal_ns": 10000000
+          },
+          {
+            "version": "0069f16",
+            "frame_delay": 1,
+            "frames": 50,
+            "wall_ns": 65615341,
+            "cpu_ns": 65599368,
+            "peak_kib": 6156,
+            "cpu_steal_ns": 20000000
+          },
+          {
+            "version": "0069f16",
+            "frame_delay": 1,
+            "frames": 50,
+            "wall_ns": 93427479,
+            "cpu_ns": 93470819,
+            "peak_kib": 5988,
+            "cpu_steal_ns": 40000000
+          },
+          {
+            "version": "0069f16",
+            "frame_delay": 1,
+            "frames": 50,
+            "wall_ns": 72290972,
+            "cpu_ns": 72237056,
+            "peak_kib": 6124,
+            "cpu_steal_ns": 20000000
+          },
+          {
+            "version": "0069f16",
+            "frame_delay": 1,
+            "frames": 50,
+            "wall_ns": 91973994,
+            "cpu_ns": 91978812,
+            "peak_kib": 6108,
+            "cpu_steal_ns": 40000000
+          },
+          {
+            "version": "0069f16",
+            "frame_delay": 1,
+            "frames": 50,
+            "wall_ns": 64945105,
+            "cpu_ns": 64939109,
+            "peak_kib": 6100,
+            "cpu_steal_ns": 20000000
+          },
+          {
+            "version": "0069f16",
+            "frame_delay": 1,
+            "frames": 50,
+            "wall_ns": 62817953,
+            "cpu_ns": 62822603,
+            "peak_kib": 6140,
+            "cpu_steal_ns": 10000000
+          }
+        ],
+        "rust": [
+          {
+            "version": "libdav1d-rs 1.1.1-lgdu.1",
+            "frame_delay": 1,
+            "frames": 50,
+            "wall_ns": 124352591,
+            "cpu_ns": 124119785,
+            "peak_kib": 7820,
+            "cpu_steal_ns": 60000000
+          },
+          {
+            "version": "libdav1d-rs 1.1.1-lgdu.1",
+            "frame_delay": 1,
+            "frames": 50,
+            "wall_ns": 78879229,
+            "cpu_ns": 78885298,
+            "peak_kib": 7764,
+            "cpu_steal_ns": 20000000
+          },
+          {
+            "version": "libdav1d-rs 1.1.1-lgdu.1",
+            "frame_delay": 1,
+            "frames": 50,
+            "wall_ns": 87186134,
+            "cpu_ns": 87182541,
+            "peak_kib": 7716,
+            "cpu_steal_ns": 30000000
+          },
+          {
+            "version": "libdav1d-rs 1.1.1-lgdu.1",
+            "frame_delay": 1,
+            "frames": 50,
+            "wall_ns": 78952966,
+            "cpu_ns": 78921277,
+            "peak_kib": 7764,
+            "cpu_steal_ns": 20000000
+          },
+          {
+            "version": "libdav1d-rs 1.1.1-lgdu.1",
+            "frame_delay": 1,
+            "frames": 50,
+            "wall_ns": 74673548,
+            "cpu_ns": 74678535,
+            "peak_kib": 7716,
+            "cpu_steal_ns": 20000000
+          },
+          {
+            "version": "libdav1d-rs 1.1.1-lgdu.1",
+            "frame_delay": 1,
+            "frames": 50,
+            "wall_ns": 53821389,
+            "cpu_ns": 53826880,
+            "peak_kib": 7900,
+            "cpu_steal_ns": 10000000
+          },
+          {
+            "version": "libdav1d-rs 1.1.1-lgdu.1",
+            "frame_delay": 1,
+            "frames": 50,
+            "wall_ns": 85122802,
+            "cpu_ns": 85127482,
+            "peak_kib": 7676,
+            "cpu_steal_ns": 20000000
+          },
+          {
+            "version": "libdav1d-rs 1.1.1-lgdu.1",
+            "frame_delay": 1,
+            "frames": 50,
+            "wall_ns": 92369058,
+            "cpu_ns": 92375373,
+            "peak_kib": 7668,
+            "cpu_steal_ns": 30000000
+          },
+          {
+            "version": "libdav1d-rs 1.1.1-lgdu.1",
+            "frame_delay": 1,
+            "frames": 50,
+            "wall_ns": 80157988,
+            "cpu_ns": 80163581,
+            "peak_kib": 7748,
+            "cpu_steal_ns": 20000000
+          },
+          {
+            "version": "libdav1d-rs 1.1.1-lgdu.1",
+            "frame_delay": 1,
+            "frames": 50,
+            "wall_ns": 108325847,
+            "cpu_ns": 108330648,
+            "peak_kib": 7716,
+            "cpu_steal_ns": 50000000
+          },
+          {
+            "version": "libdav1d-rs 1.1.1-lgdu.1",
+            "frame_delay": 1,
+            "frames": 50,
+            "wall_ns": 65020003,
+            "cpu_ns": 65026054,
+            "peak_kib": 7764,
+            "cpu_steal_ns": 10000000
+          },
+          {
+            "version": "libdav1d-rs 1.1.1-lgdu.1",
+            "frame_delay": 1,
+            "frames": 50,
+            "wall_ns": 63820455,
+            "cpu_ns": 63825907,
+            "peak_kib": 7816,
+            "cpu_steal_ns": 10000000
+          },
+          {
+            "version": "libdav1d-rs 1.1.1-lgdu.1",
+            "frame_delay": 1,
+            "frames": 50,
+            "wall_ns": 85921497,
+            "cpu_ns": 85926462,
+            "peak_kib": 7788,
+            "cpu_steal_ns": 30000000
+          },
+          {
+            "version": "libdav1d-rs 1.1.1-lgdu.1",
+            "frame_delay": 1,
+            "frames": 50,
+            "wall_ns": 87920761,
+            "cpu_ns": 87925328,
+            "peak_kib": 7732,
+            "cpu_steal_ns": 30000000
+          },
+          {
+            "version": "libdav1d-rs 1.1.1-lgdu.1",
+            "frame_delay": 1,
+            "frames": 50,
+            "wall_ns": 66673245,
+            "cpu_ns": 66679205,
+            "peak_kib": 7892,
+            "cpu_steal_ns": 10000000
+          },
+          {
+            "version": "libdav1d-rs 1.1.1-lgdu.1",
+            "frame_delay": 1,
+            "frames": 50,
+            "wall_ns": 70904787,
+            "cpu_ns": 70855594,
+            "peak_kib": 7788,
+            "cpu_steal_ns": 20000000
+          },
+          {
+            "version": "libdav1d-rs 1.1.1-lgdu.1",
+            "frame_delay": 1,
+            "frames": 50,
+            "wall_ns": 65271392,
+            "cpu_ns": 65277008,
+            "peak_kib": 7748,
+            "cpu_steal_ns": 10000000
+          },
+          {
+            "version": "libdav1d-rs 1.1.1-lgdu.1",
+            "frame_delay": 1,
+            "frames": 50,
+            "wall_ns": 75434265,
+            "cpu_ns": 75429122,
+            "peak_kib": 7732,
+            "cpu_steal_ns": 20000000
+          },
+          {
+            "version": "libdav1d-rs 1.1.1-lgdu.1",
+            "frame_delay": 1,
+            "frames": 50,
+            "wall_ns": 58108833,
+            "cpu_ns": 58114283,
+            "peak_kib": 7680,
+            "cpu_steal_ns": 0
+          },
+          {
+            "version": "libdav1d-rs 1.1.1-lgdu.1",
+            "frame_delay": 1,
+            "frames": 50,
+            "wall_ns": 57815640,
+            "cpu_ns": 57821567,
+            "peak_kib": 7748,
+            "cpu_steal_ns": 10000000
+          },
+          {
+            "version": "libdav1d-rs 1.1.1-lgdu.1",
+            "frame_delay": 1,
+            "frames": 50,
+            "wall_ns": 71628912,
+            "cpu_ns": 71635099,
+            "peak_kib": 7800,
+            "cpu_steal_ns": 20000000
+          },
+          {
+            "version": "libdav1d-rs 1.1.1-lgdu.1",
+            "frame_delay": 1,
+            "frames": 50,
+            "wall_ns": 72424176,
+            "cpu_ns": 72396137,
+            "peak_kib": 7928,
+            "cpu_steal_ns": 20000000
+          },
+          {
+            "version": "libdav1d-rs 1.1.1-lgdu.1",
+            "frame_delay": 1,
+            "frames": 50,
+            "wall_ns": 65968222,
+            "cpu_ns": 65973565,
+            "peak_kib": 7696,
+            "cpu_steal_ns": 10000000
+          },
+          {
+            "version": "libdav1d-rs 1.1.1-lgdu.1",
+            "frame_delay": 1,
+            "frames": 50,
+            "wall_ns": 72952132,
+            "cpu_ns": 72957332,
+            "peak_kib": 7716,
+            "cpu_steal_ns": 20000000
+          },
+          {
+            "version": "libdav1d-rs 1.1.1-lgdu.1",
+            "frame_delay": 1,
+            "frames": 50,
+            "wall_ns": 65286355,
+            "cpu_ns": 65256617,
+            "peak_kib": 7732,
+            "cpu_steal_ns": 10000000
+          },
+          {
+            "version": "libdav1d-rs 1.1.1-lgdu.1",
+            "frame_delay": 1,
+            "frames": 50,
+            "wall_ns": 86470210,
+            "cpu_ns": 86475755,
+            "peak_kib": 7692,
+            "cpu_steal_ns": 30000000
+          },
+          {
+            "version": "libdav1d-rs 1.1.1-lgdu.1",
+            "frame_delay": 1,
+            "frames": 50,
+            "wall_ns": 93736981,
+            "cpu_ns": 93745072,
+            "peak_kib": 7692,
+            "cpu_steal_ns": 30000000
+          },
+          {
+            "version": "libdav1d-rs 1.1.1-lgdu.1",
+            "frame_delay": 1,
+            "frames": 50,
+            "wall_ns": 76449035,
+            "cpu_ns": 76442972,
+            "peak_kib": 7800,
+            "cpu_steal_ns": 20000000
+          },
+          {
+            "version": "libdav1d-rs 1.1.1-lgdu.1",
+            "frame_delay": 1,
+            "frames": 50,
+            "wall_ns": 74026112,
+            "cpu_ns": 74032372,
+            "peak_kib": 7716,
+            "cpu_steal_ns": 10000000
+          },
+          {
+            "version": "libdav1d-rs 1.1.1-lgdu.1",
+            "frame_delay": 1,
+            "frames": 50,
+            "wall_ns": 70951396,
+            "cpu_ns": 70957625,
+            "peak_kib": 7900,
+            "cpu_steal_ns": 20000000
+          },
+          {
+            "version": "libdav1d-rs 1.1.1-lgdu.1",
+            "frame_delay": 1,
+            "frames": 50,
+            "wall_ns": 70881110,
+            "cpu_ns": 70869264,
+            "peak_kib": 7876,
+            "cpu_steal_ns": 10000000
+          },
+          {
+            "version": "libdav1d-rs 1.1.1-lgdu.1",
+            "frame_delay": 1,
+            "frames": 50,
+            "wall_ns": 77955377,
+            "cpu_ns": 77960862,
+            "peak_kib": 7492,
+            "cpu_steal_ns": 20000000
+          },
+          {
+            "version": "libdav1d-rs 1.1.1-lgdu.1",
+            "frame_delay": 1,
+            "frames": 50,
+            "wall_ns": 76505496,
+            "cpu_ns": 76513452,
+            "peak_kib": 7716,
+            "cpu_steal_ns": 20000000
+          },
+          {
+            "version": "libdav1d-rs 1.1.1-lgdu.1",
+            "frame_delay": 1,
+            "frames": 50,
+            "wall_ns": 71789700,
+            "cpu_ns": 71795512,
+            "peak_kib": 7800,
+            "cpu_steal_ns": 20000000
+          },
+          {
+            "version": "libdav1d-rs 1.1.1-lgdu.1",
+            "frame_delay": 1,
+            "frames": 50,
+            "wall_ns": 78332475,
+            "cpu_ns": 78337913,
+            "peak_kib": 7788,
+            "cpu_steal_ns": 20000000
+          },
+          {
+            "version": "libdav1d-rs 1.1.1-lgdu.1",
+            "frame_delay": 1,
+            "frames": 50,
+            "wall_ns": 75105530,
+            "cpu_ns": 75110417,
+            "peak_kib": 7808,
+            "cpu_steal_ns": 20000000
+          },
+          {
+            "version": "libdav1d-rs 1.1.1-lgdu.1",
+            "frame_delay": 1,
+            "frames": 50,
+            "wall_ns": 76760184,
+            "cpu_ns": 76765993,
+            "peak_kib": 7684,
+            "cpu_steal_ns": 20000000
+          },
+          {
+            "version": "libdav1d-rs 1.1.1-lgdu.1",
+            "frame_delay": 1,
+            "frames": 50,
+            "wall_ns": 74395970,
+            "cpu_ns": 74401392,
+            "peak_kib": 7868,
+            "cpu_steal_ns": 10000000
+          },
+          {
+            "version": "libdav1d-rs 1.1.1-lgdu.1",
+            "frame_delay": 1,
+            "frames": 50,
+            "wall_ns": 75171520,
+            "cpu_ns": 75177117,
+            "peak_kib": 7752,
+            "cpu_steal_ns": 20000000
+          },
+          {
+            "version": "libdav1d-rs 1.1.1-lgdu.1",
+            "frame_delay": 1,
+            "frames": 50,
+            "wall_ns": 64045134,
+            "cpu_ns": 64051433,
+            "peak_kib": 7716,
+            "cpu_steal_ns": 10000000
+          }
+        ],
+        "previous": [
+          {
+            "version": "libdav1d-rs 1.1.1-lgdu.1",
+            "frame_delay": 1,
+            "frames": 50,
+            "wall_ns": 76217625,
+            "cpu_ns": 76223465,
+            "peak_kib": 7572,
+            "cpu_steal_ns": 20000000
+          },
+          {
+            "version": "libdav1d-rs 1.1.1-lgdu.1",
+            "frame_delay": 1,
+            "frames": 50,
+            "wall_ns": 69149028,
+            "cpu_ns": 69157215,
+            "peak_kib": 7836,
+            "cpu_steal_ns": 20000000
+          },
+          {
+            "version": "libdav1d-rs 1.1.1-lgdu.1",
+            "frame_delay": 1,
+            "frames": 50,
+            "wall_ns": 120409206,
+            "cpu_ns": 120377764,
+            "peak_kib": 7672,
+            "cpu_steal_ns": 60000000
+          },
+          {
+            "version": "libdav1d-rs 1.1.1-lgdu.1",
+            "frame_delay": 1,
+            "frames": 50,
+            "wall_ns": 67747329,
+            "cpu_ns": 67753168,
+            "peak_kib": 7804,
+            "cpu_steal_ns": 20000000
+          },
+          {
+            "version": "libdav1d-rs 1.1.1-lgdu.1",
+            "frame_delay": 1,
+            "frames": 50,
+            "wall_ns": 56480022,
+            "cpu_ns": 56486104,
+            "peak_kib": 7832,
+            "cpu_steal_ns": 10000000
+          },
+          {
+            "version": "libdav1d-rs 1.1.1-lgdu.1",
+            "frame_delay": 1,
+            "frames": 50,
+            "wall_ns": 69284143,
+            "cpu_ns": 69291474,
+            "peak_kib": 7700,
+            "cpu_steal_ns": 20000000
+          },
+          {
+            "version": "libdav1d-rs 1.1.1-lgdu.1",
+            "frame_delay": 1,
+            "frames": 50,
+            "wall_ns": 78193876,
+            "cpu_ns": 78028643,
+            "peak_kib": 7720,
+            "cpu_steal_ns": 20000000
+          },
+          {
+            "version": "libdav1d-rs 1.1.1-lgdu.1",
+            "frame_delay": 1,
+            "frames": 50,
+            "wall_ns": 71806104,
+            "cpu_ns": 71810985,
+            "peak_kib": 7732,
+            "cpu_steal_ns": 20000000
+          },
+          {
+            "version": "libdav1d-rs 1.1.1-lgdu.1",
+            "frame_delay": 1,
+            "frames": 50,
+            "wall_ns": 92074745,
+            "cpu_ns": 92010789,
+            "peak_kib": 7780,
+            "cpu_steal_ns": 30000000
+          },
+          {
+            "version": "libdav1d-rs 1.1.1-lgdu.1",
+            "frame_delay": 1,
+            "frames": 50,
+            "wall_ns": 100875825,
+            "cpu_ns": 100872203,
+            "peak_kib": 7756,
+            "cpu_steal_ns": 40000000
+          },
+          {
+            "version": "libdav1d-rs 1.1.1-lgdu.1",
+            "frame_delay": 1,
+            "frames": 50,
+            "wall_ns": 74890545,
+            "cpu_ns": 74899394,
+            "peak_kib": 7676,
+            "cpu_steal_ns": 20000000
+          },
+          {
+            "version": "libdav1d-rs 1.1.1-lgdu.1",
+            "frame_delay": 1,
+            "frames": 50,
+            "wall_ns": 73406618,
+            "cpu_ns": 73390777,
+            "peak_kib": 7828,
+            "cpu_steal_ns": 10000000
+          },
+          {
+            "version": "libdav1d-rs 1.1.1-lgdu.1",
+            "frame_delay": 1,
+            "frames": 50,
+            "wall_ns": 72654994,
+            "cpu_ns": 72660991,
+            "peak_kib": 7684,
+            "cpu_steal_ns": 20000000
+          },
+          {
+            "version": "libdav1d-rs 1.1.1-lgdu.1",
+            "frame_delay": 1,
+            "frames": 50,
+            "wall_ns": 87569402,
+            "cpu_ns": 87574365,
+            "peak_kib": 7684,
+            "cpu_steal_ns": 30000000
+          },
+          {
+            "version": "libdav1d-rs 1.1.1-lgdu.1",
+            "frame_delay": 1,
+            "frames": 50,
+            "wall_ns": 89442576,
+            "cpu_ns": 89439692,
+            "peak_kib": 7700,
+            "cpu_steal_ns": 30000000
+          },
+          {
+            "version": "libdav1d-rs 1.1.1-lgdu.1",
+            "frame_delay": 1,
+            "frames": 50,
+            "wall_ns": 67643278,
+            "cpu_ns": 67649109,
+            "peak_kib": 7680,
+            "cpu_steal_ns": 10000000
+          },
+          {
+            "version": "libdav1d-rs 1.1.1-lgdu.1",
+            "frame_delay": 1,
+            "frames": 50,
+            "wall_ns": 65349651,
+            "cpu_ns": 65356436,
+            "peak_kib": 7832,
+            "cpu_steal_ns": 10000000
+          },
+          {
+            "version": "libdav1d-rs 1.1.1-lgdu.1",
+            "frame_delay": 1,
+            "frames": 50,
+            "wall_ns": 70938548,
+            "cpu_ns": 70947209,
+            "peak_kib": 7780,
+            "cpu_steal_ns": 10000000
+          },
+          {
+            "version": "libdav1d-rs 1.1.1-lgdu.1",
+            "frame_delay": 1,
+            "frames": 50,
+            "wall_ns": 62357348,
+            "cpu_ns": 62362117,
+            "peak_kib": 7732,
+            "cpu_steal_ns": 10000000
+          },
+          {
+            "version": "libdav1d-rs 1.1.1-lgdu.1",
+            "frame_delay": 1,
+            "frames": 50,
+            "wall_ns": 62002433,
+            "cpu_ns": 62007740,
+            "peak_kib": 7756,
+            "cpu_steal_ns": 10000000
+          },
+          {
+            "version": "libdav1d-rs 1.1.1-lgdu.1",
+            "frame_delay": 1,
+            "frames": 50,
+            "wall_ns": 66064408,
+            "cpu_ns": 66023078,
+            "peak_kib": 7684,
+            "cpu_steal_ns": 10000000
+          },
+          {
+            "version": "libdav1d-rs 1.1.1-lgdu.1",
+            "frame_delay": 1,
+            "frames": 50,
+            "wall_ns": 77556244,
+            "cpu_ns": 77562539,
+            "peak_kib": 7720,
+            "cpu_steal_ns": 20000000
+          },
+          {
+            "version": "libdav1d-rs 1.1.1-lgdu.1",
+            "frame_delay": 1,
+            "frames": 50,
+            "wall_ns": 65612807,
+            "cpu_ns": 65618135,
+            "peak_kib": 7684,
+            "cpu_steal_ns": 10000000
+          },
+          {
+            "version": "libdav1d-rs 1.1.1-lgdu.1",
+            "frame_delay": 1,
+            "frames": 50,
+            "wall_ns": 68462213,
+            "cpu_ns": 68466716,
+            "peak_kib": 7772,
+            "cpu_steal_ns": 10000000
+          },
+          {
+            "version": "libdav1d-rs 1.1.1-lgdu.1",
+            "frame_delay": 1,
+            "frames": 50,
+            "wall_ns": 84461249,
+            "cpu_ns": 84466022,
+            "peak_kib": 7748,
+            "cpu_steal_ns": 30000000
+          },
+          {
+            "version": "libdav1d-rs 1.1.1-lgdu.1",
+            "frame_delay": 1,
+            "frames": 50,
+            "wall_ns": 173281193,
+            "cpu_ns": 172773734,
+            "peak_kib": 7820,
+            "cpu_steal_ns": 100000000
+          },
+          {
+            "version": "libdav1d-rs 1.1.1-lgdu.1",
+            "frame_delay": 1,
+            "frames": 50,
+            "wall_ns": 79974491,
+            "cpu_ns": 79956583,
+            "peak_kib": 7692,
+            "cpu_steal_ns": 20000000
+          },
+          {
+            "version": "libdav1d-rs 1.1.1-lgdu.1",
+            "frame_delay": 1,
+            "frames": 50,
+            "wall_ns": 71160601,
+            "cpu_ns": 71135840,
+            "peak_kib": 7780,
+            "cpu_steal_ns": 20000000
+          },
+          {
+            "version": "libdav1d-rs 1.1.1-lgdu.1",
+            "frame_delay": 1,
+            "frames": 50,
+            "wall_ns": 74201105,
+            "cpu_ns": 74222686,
+            "peak_kib": 7764,
+            "cpu_steal_ns": 20000000
+          },
+          {
+            "version": "libdav1d-rs 1.1.1-lgdu.1",
+            "frame_delay": 1,
+            "frames": 50,
+            "wall_ns": 73677711,
+            "cpu_ns": 73683960,
+            "peak_kib": 7748,
+            "cpu_steal_ns": 20000000
+          },
+          {
+            "version": "libdav1d-rs 1.1.1-lgdu.1",
+            "frame_delay": 1,
+            "frames": 50,
+            "wall_ns": 84504680,
+            "cpu_ns": 84510513,
+            "peak_kib": 7796,
+            "cpu_steal_ns": 30000000
+          },
+          {
+            "version": "libdav1d-rs 1.1.1-lgdu.1",
+            "frame_delay": 1,
+            "frames": 50,
+            "wall_ns": 78510793,
+            "cpu_ns": 78515899,
+            "peak_kib": 7824,
+            "cpu_steal_ns": 20000000
+          },
+          {
+            "version": "libdav1d-rs 1.1.1-lgdu.1",
+            "frame_delay": 1,
+            "frames": 50,
+            "wall_ns": 73912371,
+            "cpu_ns": 73857683,
+            "peak_kib": 7780,
+            "cpu_steal_ns": 20000000
+          },
+          {
+            "version": "libdav1d-rs 1.1.1-lgdu.1",
+            "frame_delay": 1,
+            "frames": 50,
+            "wall_ns": 79150839,
+            "cpu_ns": 79157033,
+            "peak_kib": 7832,
+            "cpu_steal_ns": 20000000
+          },
+          {
+            "version": "libdav1d-rs 1.1.1-lgdu.1",
+            "frame_delay": 1,
+            "frames": 50,
+            "wall_ns": 87564594,
+            "cpu_ns": 87570297,
+            "peak_kib": 7772,
+            "cpu_steal_ns": 20000000
+          },
+          {
+            "version": "libdav1d-rs 1.1.1-lgdu.1",
+            "frame_delay": 1,
+            "frames": 50,
+            "wall_ns": 145744324,
+            "cpu_ns": 100009434,
+            "peak_kib": 7820,
+            "cpu_steal_ns": 40000000
+          },
+          {
+            "version": "libdav1d-rs 1.1.1-lgdu.1",
+            "frame_delay": 1,
+            "frames": 50,
+            "wall_ns": 74030778,
+            "cpu_ns": 74106062,
+            "peak_kib": 7920,
+            "cpu_steal_ns": 20000000
+          },
+          {
+            "version": "libdav1d-rs 1.1.1-lgdu.1",
+            "frame_delay": 1,
+            "frames": 50,
+            "wall_ns": 90308577,
+            "cpu_ns": 90313228,
+            "peak_kib": 7676,
+            "cpu_steal_ns": 30000000
+          },
+          {
+            "version": "libdav1d-rs 1.1.1-lgdu.1",
+            "frame_delay": 1,
+            "frames": 50,
+            "wall_ns": 81501607,
+            "cpu_ns": 81507588,
+            "peak_kib": 7504,
+            "cpu_steal_ns": 20000000
+          },
+          {
+            "version": "libdav1d-rs 1.1.1-lgdu.1",
+            "frame_delay": 1,
+            "frames": 50,
+            "wall_ns": 65909584,
+            "cpu_ns": 65914276,
+            "peak_kib": 7780,
+            "cpu_steal_ns": 10000000
+          }
+        ]
+      },
+      "median": {
+        "ref": {
+          "wall_ns": 66481789.5,
+          "peak_kib": 6108.0,
+          "cpu_ns": 66470061.0
+        },
+        "rust": {
+          "wall_ns": 74889539.0,
+          "peak_kib": 7748.0,
+          "cpu_ns": 74894476.0
+        },
+        "previous": {
+          "wall_ns": 74115941.5,
+          "peak_kib": 7756.0,
+          "cpu_ns": 74164374.0
+        }
+      },
+      "reduction_pct": {
+        "wall_ns": -12.64669552855523,
+        "peak_kib": -26.85003274394237
+      },
+      "passed": false
+    }
+  ],
+  "passed": false
+}
