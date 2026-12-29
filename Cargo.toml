@@ -7,7 +7,7 @@ rust-version = "1.85"
 description = "Rust port of the dav1d AV1 decoder"
 license = "BSD-2-Clause"
 repository = "https://github.com/lgdu/libdav1d-rs"
-# The arm `.S` files `#include` `src/arm/asm-offsets.h`, so keep it despite `*.h`.
+publish = false
 exclude = ["bench/", ".github/"]
 
 [lib]

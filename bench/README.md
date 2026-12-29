@@ -1,0 +1,78 @@
+# AV1 解码对照测试
+
+在同一台 Linux 主机上把 [driver.c](driver.c) 分别链接到 AOSP 的 C 库和本项目的 Rust 静态库。两边读取相同的 AV1 IVF 文件，使用相同的 C API。先核对解码结果，再测量时间和峰值常驻内存。
+
+## 复现单线程测试
+
+需要 Rust、C 编译器、Git、Meson、Ninja、Python 3.9+、带 libaom-av1 的 FFmpeg 和可读取的 `/proc/self/status`。x86 汇编版本还需要 NASM。请在仓库根目录运行。
+
+```sh
+cargo build --locked --release --lib
+bash bench/build-aosp.sh
+python3 bench/run.py --generate-only
+python3 bench/run.py --include target/aosp-src/include \
+  --ref-lib target/aosp-asm/src/libdav1d.a --ref-label aosp-asm \
+  --threads 1 --delay 1 --runs 5 --json target/bench/asm.json
+```
+
+[build-aosp.sh](build-aosp.sh) 固定 AOSP 源码版本，用 Meson 在主机上编译启用和禁用手写汇编的两份静态库。要对照禁用汇编的 C 版，请将最后一条命令中的 `aosp-asm` 换成 `aosp-scalar`，并单独保存报告。比较时注明双方是否启用了汇编。主机测试不能代替 Android 真机实测。
+
+已有系统版 `libdav1d.so.7` 和匹配的开发头文件时，省略 `--include`、`--ref-lib` 和 `--ref-label` 即可对照系统库。其他 Rust 构建可以用 `--rust-lib PATH` 指定。若要衡量相对上游 rav1d 的改动，可改用 `--ref-lib /path/to/upstream/librav1d.a --ref-label upstream-rav1d`，确保构建选项相同，并将结果与 AOSP 基线分开报告。脚本只编译驱动，每次更改解码器都需要先重新构建静态库。
+
+## 片源和校验
+
+`--generate-only` 在 `target/bench/` 中生成下列视频。`--generate` 会重新生成并立即运行。省略输入路径时复用这三份文件。生成器使用 FFmpeg 的 `testsrc2` 和 libaom-av1，30 fps，CRF 32，GOP 上限 32 帧。编码速度和内容可能受 FFmpeg 与 libaom 版本影响，请按 JSON 中的输入 SHA-256 确认片源。
+
+| 尺寸 | 像素格式 | 预期输出帧数 |
+| --- | --- | ---: |
+| 640 × 360 | yuv420p | 120 |
+| 1280 × 720 | yuv420p10le | 90 |
+| 1920 × 1080 | yuv420p | 60 |
+
+也可在命令末尾传入一个或多个自己的 `.ivf` 文件。自选片源的预期帧数取自参考库的实际输出。只接受 AV01、32 字节 IVF 文件头、1 字节至 256 MiB 的包和不超过 8192 × 8192 个像素的帧。
+
+每个片源先各解码一次，逐字节比较 Y、U、V 的可见样本，忽略行尾填充，单色只比较 Y。10/12 位样本按本机字节序写为 16 位。数据流结束后取完全部延迟帧。解码失败、零帧、帧数或原始字节不一致均返回非零状态。校验阶段会在 `target/bench/` 暂存两份未压缩输出，三个预设中最大约需 475 MiB 可用空间。仅校验用 `--check-only`。每次解码默认超时 300 秒，超时后脚本终止该驱动进程并报错。长视频可用 `--timeout 秒数` 调整。
+
+## 性能口径
+
+- 两边默认单线程解码，设置 `n_threads=1`、`max_frame_delay=1`。报告包含实际帧延迟。多线程可用 `--threads 4 --delay 2`，自动配置可用 `--threads 0 --delay 0`。单独覆盖 Rust 参数用 `--rust-threads` 或 `--rust-delay`，报告此类结果时须说明参数差异。保留默认胶片颗粒、全部环路滤波和所有帧类型。
+- 默认沿用当前进程的 CPU 亲和性。运行 `grep Cpus_allowed_list /proc/self/status` 查看允许的逻辑 CPU 编号。可在测试命令中加 `--cpu N`，将 Python 脚本及两边的子进程固定在同一个逻辑 CPU 上。若指定的编号不可用或绑定失败，脚本会退出并报错。JSON 的 `cpu_affinity` 记录实际绑定范围。
+- 校验阶段不计入统计。每轮为双方各启动一个独立进程，每轮交换先后顺序。进程内使用 `CLOCK_MONOTONIC` 从 `dav1d_open` 前计到 `dav1d_close` 后，包括读取 IVF、分包、解码、取帧、释放和排空，不写 YUV。每轮都复查输出帧数。
+- 峰值为驱动进程的 Linux `VmHWM`，单位 KiB，包括解码库、驱动及工作线程，排除 Python 启动器和文件缓存。该内核数字是估计值。建议在系统空闲时多次复测并记录 CPU、可用核数、容器配额与编译选项。
+- 每个片源分别取两边墙钟耗时和峰值 RSS 的中位数，降幅为 `100 × (参考库 − Rust) / 参考库`。负值表示 Rust 消耗更多。每个片源均需满足耗时降低至少 50% 且峰值 RSS 降低至少 30%。`--enforce` 使任一未达标的测试返回非零状态，保留原始 JSON。
+- `--build-only` 只生成 `target/bench/ref` 和 `target/bench/rust`。后续可加 `--skip-build` 复用这两个可执行文件，确保它们对应所需版本。可单独运行 `target/bench/rust FILE.ivf 1 1 --raw > out.yuv`，去掉 `--raw` 即为计时模式。统计 JSON 写入标准错误。
+
+## 扩展对照和编译优化
+
+以下步骤依赖 GitHub 上的 rav1d 源码和随仓库提供的 dav1d-test-data。Rust 版和上游均用 rustc 1.94.0 构建。PGO（Profile-Guided Optimization）先记录一组训练片源中的分支与调用频率，再让 LLVM 按频率重新优化解码器。请用与评测集分离的训练片源，并在目标主机上重新生成性能数据。
+
+```sh
+git init target/upstream
+git -C target/upstream fetch --depth=1 https://github.com/memorysafety/rav1d.git 570ea3be127c0ab01793c4da04ec409e56333ba6
+git -C target/upstream checkout --detach FETCH_HEAD
+cargo build --manifest-path target/upstream/Cargo.toml -p rav1d --lib --release --locked
+data=target/upstream/tests/dav1d-test-data
+rustup component add llvm-tools-preview
+bash bench/pgo.sh "$data"/8-bit/vq_suite/*.ivf "$data"/10-bit/data/*.ivf
+
+python3 bench/run.py --include target/aosp-src/include \
+  --ref-lib target/aosp-asm/src/libdav1d.a --ref-label aosp-asm \
+  --extra upstream=target/upstream/target/release/librav1d.a \
+  --extra pgo=target/pgo/release/librav1d.a \
+  --extra scalar=target/aosp-scalar/src/libdav1d.a \
+  --threads 1 --delay 1 --cpu 2 --runs 5 --json target/bench/single.json \
+  target/bench/640x360-yuv420p.ivf target/bench/1280x720-yuv420p10le.ivf \
+  target/bench/1920x1080-yuv420p.ivf "$data"/8-bit/sframe/autostitch-480p-240p-160p-10s.ivf
+```
+
+按需替换 CPU 编号。`--extra 名称=静态库路径` 让其他版本参与相同的逐字节校验和轮换计时，采用参考组线程设置。JSON 的 `median` 和 `runs` 包含所有版本。`passed`、`reduction_pct` 及 `--enforce` 针对 `rust` 和 `ref` 两组，评估 PGO 达标情况时可把 `--extra pgo=...` 改为 `--rust-lib target/pgo/release/librav1d.a`。
+
+## 完整 IVF 样本校验
+
+先按上面的说明准备测试数据。用同一套头文件编译 C、Rust 两个驱动，执行单线程对照。脚本对比所有非 oss-fuzz 目录下的 IVF 样本，按样本比对显示帧总数和可见平面字节流的 SHA-256。此步骤只检查正确性，散列和进程通信不计入性能报告。
+
+```sh
+python3 bench/run.py --build-only --include target/aosp-src/include \
+  --ref-lib target/aosp-asm/src/libdav1d.a
+python3 bench/check-corpus.py target/upstream/tests/dav1d-test-data --threads 1 --delay 1
+```
