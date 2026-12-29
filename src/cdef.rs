@@ -732,6 +732,7 @@ impl Rav1dCdefDSPContext {
                 return self;
             }
 
+            self.dir = bd_fn!(cdef_dir::decl_fn, BD, cdef_dir, avx512icl);
             self.fb[0] = bd_fn!(cdef::decl_fn, BD, cdef_filter_8x8, avx512icl);
             self.fb[1] = bd_fn!(cdef::decl_fn, BD, cdef_filter_4x8, avx512icl);
             self.fb[2] = bd_fn!(cdef::decl_fn, BD, cdef_filter_4x4, avx512icl);

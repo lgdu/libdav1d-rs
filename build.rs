@@ -150,7 +150,8 @@ mod asm {
 
         // Note that avx* is never (at runtime) supported on x86.
         let x86_generic = &["cdef_sse", "itx_sse", "msac", "pal", "refmvs"][..];
-        let x86_64_generic = &["cdef_avx2", "itx_avx2", "itx_avx512"][..];
+        // The high bit depth direction finder shares its main loop with 8-bit CDEF.
+        let x86_64_generic = &["cdef_avx2", "cdef_avx512", "itx_avx2", "itx_avx512"][..];
         let x86_bpc8 = &[
             "filmgrain_sse",
             "ipred_sse",
@@ -159,7 +160,6 @@ mod asm {
             "mc_sse",
         ][..];
         let x86_64_bpc8 = &[
-            "cdef_avx512",
             "filmgrain_avx2",
             "filmgrain_avx512",
             "ipred_avx2",

@@ -26,3 +26,10 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
+
+## 本轮 SIMD 更新
+
+x86 熵解码与 CDEF 方向判断的汇编来自 [VideoLAN dav1d](https://github.com/videolan/dav1d)，沿用源码中的 BSD-2-Clause 许可及版权声明。
+
+- [9af5ae4](https://github.com/videolan/dav1d/commit/9af5ae4eb5204706c7f381ec62635237179f172e) 由 Timothy Herchen 优化 MSAC 更新概率表时的写回，涉及 src/x86/msac.asm。
+- [f5e4faa](https://github.com/videolan/dav1d/commit/f5e4faac7430ec3889a03669dfcb89ee0b0a8751) 由 Timothy Herchen 与 Henrik Gramner 增加 AVX-512 CDEF 方向判断，涉及 src/x86/cdef_avx512.asm 和 src/x86/cdef16_avx512.asm。本项目在 Rust 中按 CPU 能力选择对应实现。
