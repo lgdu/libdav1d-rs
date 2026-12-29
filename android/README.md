@@ -24,3 +24,23 @@ adb exec-out 'cd /data/local/tmp/rav1d && LD_LIBRARY_PATH=. ./decode-ivf input.i
 ```
 
 用相同 NDK、ABI、API 等级和 [driver.c](../bench/driver.c) 链接 AOSP C 库，在相同设备、CPU 核心和温度条件下交替运行，并对照输出。Linux 主机数据不代表 Android 真机性能。
+
+## ARM64 单线程对照
+
+使用带有 ADB 的电脑和已授权的 Android 10 或以上 ARM64 测试机。源码构建时先完成前面的 Rust 编译，再准备 [AOSP 基线](../bench/build-aosp.sh)。下面的脚本用同一个 NDK、API 等级和驱动构建两个独立程序。C 版复用 AOSP 的 ARM64 配置和汇编，启用运行时特性检测。它是 NDK release 构建，未复现整套平台编译器与系统加固选项。
+
+```sh
+bash bench/build-aosp.sh
+bash android/build-reference.sh
+python3 android/compare.py input.ivf --runs 10 > android-result.json
+```
+
+解压预编译包后可在包内直接运行 `python3 compare.py input.ivf --bin arm64-v8a --runs 10 > android-result.json`。连接多台设备时请先设置 `ANDROID_SERIAL`。可通过 `adb shell 'grep Cpus_allowed_list /proc/self/status'` 查看可用核心，添加 `--cpu N` 让两个进程都通过 taskset 绑定到指定核心。保持散热和电源条件一致，记录核心类型。未指定时由系统调度。
+
+脚本在设备的 `/data/local/tmp` 下新建临时目录，只推送两个程序、两个共享库和指定的 IVF。先在设备上核对画面数量与可见 YUV 的 SHA-256，再交替运行两个程序，最后清理此次上传的文件。计时不含 USB 传输、输出和散列。JSON 里的 `wall_ns` 是实际耗时，`cpu_ns` 是进程 CPU 时间，`peak_kib` 是峰值 RSS。降幅 `reduction_pct` 为正表示 Rust 用得更少。汇总 `passed` 只考虑实际耗时和峰值 RSS。
+
+预编译包附带三个用 FFmpeg 生成的测试片源。可用下面的命令在解压目录测试 1080p 样本。此包内的两个解码器均为普通 release 构建。
+
+```sh
+python3 compare.py samples/1920x1080-yuv420p.ivf --bin arm64-v8a --runs 10 > result.json
+```

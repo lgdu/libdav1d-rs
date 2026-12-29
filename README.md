@@ -4,6 +4,8 @@
 
 [单线程性能实测](bench/RESULTS.md) · [复现步骤](bench/README.md) · [Android 构建](android/README.md) · [来源与许可](NOTICE.md)
 
+本轮在 Linux x86_64 上固定单核，四段视频共 570 帧，按 12 轮中位数合计，Rust release 用时 2.058 秒，启用汇编的 AOSP C 版用时 1.860 秒。Rust 的最大峰值 RSS 中位数为 33.59 MiB，C 版为 31.83 MiB。耗时减少 50% 和峰值内存减少 30% 的目标均未达成。共享主机计时有波动，Android 真机性能待测。
+
 ## 快速开始
 
 在 Linux x86_64 上安装 Rust、C 工具链和 NASM，推荐用 rustup 安装稳定版 Rust。以 release 模式运行性能测试。

@@ -119,7 +119,7 @@ def measure(path, expected, settings, runs, timeout):
     metrics = {"wall_ns": 50, "peak_kib": 30}
     sample["runs"] = results
     medians = sample["median"] = {
-        name: {m: statistics.median(run[m] for run in data) for m in metrics}
+        name: {m: statistics.median(run[m] for run in data) for m in (*metrics, "cpu_ns")}
         for name, data in results.items()
     }
     reduction = sample["reduction_pct"] = {
@@ -128,7 +128,8 @@ def measure(path, expected, settings, runs, timeout):
     }
     sample["passed"] = all(reduction[m] >= goal for m, goal in metrics.items())
     for name, m in medians.items():
-        print(f"  {name:4} {m['wall_ns']/1e6:8.3f} ms  {m['peak_kib']:8g} KiB")
+        print(f"  {name:8} wall {m['wall_ns']/1e6:8.3f} ms  cpu {m['cpu_ns']/1e6:8.3f} ms"
+              f"  {m['peak_kib']:8g} KiB")
     print(f"  reductions: time {reduction['wall_ns']:+.2f}%  RSS {reduction['peak_kib']:+.2f}%"
           f"  {'PASS' if sample['passed'] else 'MISS'}", flush=True)
     return sample

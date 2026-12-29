@@ -37,7 +37,7 @@ python3 bench/run.py --include target/aosp-src/include \
 
 - 两边默认单线程解码，设置 `n_threads=1`、`max_frame_delay=1`。报告包含实际帧延迟。多线程可用 `--threads 4 --delay 2`，自动配置可用 `--threads 0 --delay 0`。单独覆盖 Rust 参数用 `--rust-threads` 或 `--rust-delay`，报告此类结果时须说明参数差异。保留默认胶片颗粒、全部环路滤波和所有帧类型。
 - 默认沿用当前进程的 CPU 亲和性。运行 `grep Cpus_allowed_list /proc/self/status` 查看允许的逻辑 CPU 编号。可在测试命令中加 `--cpu N`，将 Python 脚本及两边的子进程固定在同一个逻辑 CPU 上。若指定的编号不可用或绑定失败，脚本会退出并报错。JSON 的 `cpu_affinity` 记录实际绑定范围。
-- 校验阶段不计入统计。每轮为双方各启动一个独立进程，每轮交换先后顺序。进程内使用 `CLOCK_MONOTONIC` 从 `dav1d_open` 前计到 `dav1d_close` 后，包括读取 IVF、分包、解码、取帧、释放和排空，不写 YUV。每轮都复查输出帧数。
+- 校验阶段不计入统计。每轮为双方各启动一个独立进程，每轮轮换先后顺序。进程内使用 `CLOCK_MONOTONIC` 从 `dav1d_open` 前计到 `dav1d_close` 后，包括读取 IVF、分包、解码、取帧、释放和排空，不写 YUV。每轮都复查输出帧数。另用 `CLOCK_PROCESS_CPUTIME_ID` 记录进程 CPU 时间 `cpu_ns`，用于诊断调度干扰。多线程时这一数值是所有线程的累计时间，达标判断始终使用墙钟耗时。
 - 峰值为驱动进程的 Linux `VmHWM`，单位 KiB，包括解码库、驱动及工作线程，排除 Python 启动器和文件缓存。该内核数字是估计值。建议在系统空闲时多次复测并记录 CPU、可用核数、容器配额与编译选项。
 - 每个片源分别取两边墙钟耗时和峰值 RSS 的中位数，降幅为 `100 × (参考库 − Rust) / 参考库`。负值表示 Rust 消耗更多。每个片源均需满足耗时降低至少 50% 且峰值 RSS 降低至少 30%。`--enforce` 使任一未达标的测试返回非零状态，保留原始 JSON。
 - `--build-only` 只生成 `target/bench/ref` 和 `target/bench/rust`。后续可加 `--skip-build` 复用这两个可执行文件，确保它们对应所需版本。可单独运行 `target/bench/rust FILE.ivf 1 1 --raw > out.yuv`，去掉 `--raw` 即为计时模式。统计 JSON 写入标准错误。
@@ -59,13 +59,12 @@ python3 bench/run.py --include target/aosp-src/include \
   --ref-lib target/aosp-asm/src/libdav1d.a --ref-label aosp-asm \
   --extra upstream=target/upstream/target/release/librav1d.a \
   --extra pgo=target/pgo/release/librav1d.a \
-  --extra scalar=target/aosp-scalar/src/libdav1d.a \
-  --threads 1 --delay 1 --cpu 2 --runs 5 --json target/bench/single.json \
+  --threads 1 --delay 1 --cpu 2 --runs 12 --json target/bench/single.json \
   target/bench/640x360-yuv420p.ivf target/bench/1280x720-yuv420p10le.ivf \
   target/bench/1920x1080-yuv420p.ivf "$data"/8-bit/sframe/autostitch-480p-240p-160p-10s.ivf
 ```
 
-按需替换 CPU 编号。`--extra 名称=静态库路径` 让其他版本参与相同的逐字节校验和轮换计时，采用参考组线程设置。JSON 的 `median` 和 `runs` 包含所有版本。`passed`、`reduction_pct` 及 `--enforce` 针对 `rust` 和 `ref` 两组，评估 PGO 达标情况时可把 `--extra pgo=...` 改为 `--rust-lib target/pgo/release/librav1d.a`。
+按需替换 CPU 编号。初测还加入了 `--extra scalar=target/aosp-scalar/src/libdav1d.a` 并使用 `--runs 5`。`--extra 名称=静态库路径` 让其他版本参与相同的逐字节校验和轮换计时，采用参考组线程设置。JSON 的 `median` 和 `runs` 包含所有版本。`passed`、`reduction_pct` 及 `--enforce` 针对 `rust` 和 `ref` 两组，评估 PGO 达标情况时可把 `--extra pgo=...` 改为 `--rust-lib target/pgo/release/librav1d.a`。
 
 ## 完整 IVF 样本校验
 

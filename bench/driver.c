@@ -12,9 +12,9 @@
 #error "Use the dav1d 7 headers for both builds"
 #endif
 
-static uint64_t now_ns(void) {
+static uint64_t now_ns(clockid_t clock) {
     struct timespec t;
-    if (clock_gettime(CLOCK_MONOTONIC, &t)) {
+    if (clock_gettime(clock, &t)) {
         perror("clock_gettime");
         exit(1);
     }
@@ -153,14 +153,16 @@ int main(int argc, char **argv) {
         perror(argv[1]);
         return 1;
     }
-    uint64_t frames = 0, start = now_ns();
+    uint64_t frames = 0, cpu_start = now_ns(CLOCK_PROCESS_CPUTIME_ID);
+    uint64_t start = now_ns(CLOCK_MONOTONIC);
     Dav1dContext *ctx = NULL;
     int result = dav1d_open(&ctx, &settings);
     if (result == 0) {
         result = decode(ctx, f, argc == 5, &frames);
         dav1d_close(&ctx);
     }
-    uint64_t elapsed = now_ns() - start;
+    uint64_t elapsed = now_ns(CLOCK_MONOTONIC) - start;
+    uint64_t cpu = now_ns(CLOCK_PROCESS_CPUTIME_ID) - cpu_start;
     fclose(f);
     size_t peak = peak_kib();
     if (result || !peak) {
@@ -168,7 +170,7 @@ int main(int argc, char **argv) {
         return 1;
     }
     fprintf(stderr, "{\"version\":\"%s\",\"frame_delay\":%d,\"frames\":%" PRIu64
-                    ",\"wall_ns\":%" PRIu64 ",\"peak_kib\":%zu}\n",
-            dav1d_version(), delay, frames, elapsed, peak);
+                    ",\"wall_ns\":%" PRIu64 ",\"cpu_ns\":%" PRIu64 ",\"peak_kib\":%zu}\n",
+            dav1d_version(), delay, frames, elapsed, cpu, peak);
     return 0;
 }
