@@ -2,7 +2,7 @@
 """Run from the repo root with python3 bench/test_speed.py."""
 import unittest
 
-from speed import pool, summarize
+from speed import android_suite, pool, summarize
 
 
 def sample(name, ref, rust):
@@ -20,6 +20,26 @@ def report(*samples):
 
 
 class SpeedTest(unittest.TestCase):
+    def test_android_combines_distinct_inputs_only_on_matching_builds(self):
+        def trial(name, ref, rust):
+            data = sample(name, ref, rust)
+            data["runs"]["aosp"] = data["runs"].pop("ref")
+            files = ["decode-aosp", "decode-ivf", "libdav1d.so", "librav1d.so"]
+            return dict(data, input_sha256=name * 64, device="test", cpu=2,
+                        binary_sha256={f: "a" * 64 for f in files},
+                        threads=1, max_frame_delay=1)
+
+        first, second = trial("a", [10, 10], [8, 8]), trial("b", [20, 20], [13, 13])
+        result = summarize(android_suite([first, second]), "ref", "rust", 500)
+        self.assertAlmostEqual(result["reduction_pct"], 30)
+        self.assertTrue(result["faster_on_suite"])
+        for bad in [first, dict(second, cpu=1), dict(second, device="other"),
+                    dict(second, binary_sha256={}), dict(second, threads=2)]:
+            with self.assertRaises(ValueError):
+                android_suite([first, bad])
+        with self.assertRaises(ValueError):
+            android_suite([dict(first, binary_sha256={})])
+
     def test_sum_of_medians_uses_elapsed_time(self):
         data = report(sample("a", [10, 10, 200], [11, 11, 220]),
                       sample("b", [90, 90, 90], [69, 69, 69]))

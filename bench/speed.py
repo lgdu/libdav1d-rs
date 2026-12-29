@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: BSD-2-Clause
-"""Compare single-thread elapsed times from run.py without applying a memory target."""
+"""Compare single-thread elapsed times from run.py or android/compare.py."""
 
 import argparse
 import json
@@ -48,6 +48,27 @@ def pool(reports, reference, candidate):
     return {"samples": samples, "settings": {k: first["settings"][k] for k in names}}
 
 
+def android_suite(reports):
+    """Combine distinct videos from matching ARM64 compare.py runs."""
+    first = reports[0]
+    keys = ("device", "cpu", "binary_sha256", "threads", "max_frame_delay")
+    files = {"decode-aosp", "decode-ivf", "libdav1d.so", "librav1d.so"}
+    if set(first.get("binary_sha256", {})) != files:
+        raise ValueError("need Android binary hashes from the current compare.py")
+    seen = set()
+    samples = []
+    for item in reports:
+        if any(item[k] != first[k] for k in keys):
+            raise ValueError("different Android models, CPUs, binaries or settings")
+        if item["input_sha256"] in seen:
+            raise ValueError("repeated Android input")
+        seen.add(item["input_sha256"])
+        samples.append({**item, "runs": {"ref": item["runs"]["aosp"],
+                                         "rust": item["runs"]["rust"]}})
+    settings = {k: first[k] for k in ("threads", "max_frame_delay")}
+    return {"settings": {"ref": settings, "rust": settings}, "samples": samples}
+
+
 def summarize(report, reference, candidate, iterations=5000):
     pairs = []
     results = []
@@ -84,14 +105,23 @@ def summarize(report, reference, candidate, iterations=5000):
 
 if __name__ == "__main__":
     p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument("report", type=argparse.FileType())
+    p.add_argument("report", nargs="+", type=argparse.FileType())
+    p.add_argument("--android", action="store_true",
+                   help="compare one or more distinct videos from android/compare.py")
     p.add_argument("--append", action="append", type=argparse.FileType(), default=[],
                    help="pool paired rounds with matching settings, binaries and inputs")
     p.add_argument("--reference", default="ref")
     p.add_argument("--candidate", default="rust")
     p.add_argument("--enforce", action="store_true", help="require a positive lower bound")
     args = p.parse_args()
-    report = json.load(args.report)
+    if args.android:
+        if args.append or (args.reference, args.candidate) != ("ref", "rust"):
+            p.error("--android compares AOSP and Rust with one report per video")
+        report = android_suite(list(map(json.load, args.report)))
+    else:
+        if len(args.report) != 1:
+            p.error("use --append for repeated runs or --android for Android inputs")
+        report = json.load(args.report[0])
     if args.append:
         report = pool([report, *map(json.load, args.append)], args.reference, args.candidate)
     result = summarize(report, args.reference, args.candidate)

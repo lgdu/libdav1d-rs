@@ -45,6 +45,8 @@ def generate():
 def build(args):
     OUT.mkdir(parents=True, exist_ok=True)
     cc = [os.environ.get("CC", "cc"), "-std=c11", "-O3", "-Wall", "-Wextra"]
+    if args.resolution_timing:
+        cc.append("-DRESOLUTION_TIMING")
     if args.include:
         cc.extend(["-I", args.include])
     cc.append(ROOT / "bench" / "driver.c")
@@ -142,6 +144,19 @@ def measure(path, expected, settings, runs, timeout):
             results[name].append(decode(name, path, settings[name], frames, timeout))
     metrics = {"wall_ns": 50, "peak_kib": 30}
     sample["runs"] = results
+    if "resolution_changes" in results["ref"][0]:
+        changes = results["ref"][0]["resolution_changes"]
+        for group in results.values():
+            for run in group:
+                if (run["resolution_changes"] != changes or changes >= frames
+                        or run["first_ns"] + run["change_ns"] + run["steady_ns"] > run["wall_ns"]):
+                    raise SystemExit(f"Inconsistent resolution timing for {path}")
+        print(f"  {changes} size changes, {frames - 1 - changes} unchanged, 1 first frame")
+        for name, group in results.items():
+            times = [statistics.median(r[key] for r in group) / 1e6
+                     for key in ("first_ns", "change_ns", "steady_ns")]
+            print(f"  {name:8} first {times[0]:7.3f} ms  changes {times[1]:7.3f} ms"
+                  f"  unchanged {times[2]:7.3f} ms")
     medians = sample["median"] = {
         name: {m: statistics.median(run[m] for run in data) for m in (*metrics, "cpu_ns")}
         for name, data in results.items()
@@ -166,6 +181,8 @@ def main():
     p.add_argument("--generate-only", action="store_true")
     p.add_argument("--build-only", action="store_true", help="compile the two C drivers only")
     p.add_argument("--skip-build", action="store_true", help="reuse existing driver executables")
+    p.add_argument("--resolution-timing", action="store_true",
+                   help="instrument output intervals by size changes (one thread, delay 1)")
     p.add_argument("--include", type=Path, help="directory containing dav1d/dav1d.h")
     p.add_argument("--ref-lib", type=Path, help="reference archive instead of libdav1d.so.7")
     p.add_argument("--ref-label", help="reference configuration to record in JSON")
@@ -183,6 +200,10 @@ def main():
     p.add_argument("--enforce", action="store_true", help="exit 1 if either target missed on any case")
     p.add_argument("--json", type=Path, default=OUT / "results.json")
     args = p.parse_args()
+    if args.resolution_timing and (args.skip_build or args.check_only or
+                                   args.threads != 1 or args.delay != 1 or
+                                   args.rust_threads not in (None, 1) or args.rust_delay not in (None, 1)):
+        p.error("--resolution-timing needs a fresh timed build with one thread and delay 1")
     extra = {}
     for pair in args.extra:
         name, sep, archive = pair.partition("=")

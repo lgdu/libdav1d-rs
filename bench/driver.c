@@ -65,6 +65,31 @@ static int write_picture(const Dav1dPicture *pic) {
     return 0;
 }
 
+#ifdef RESOLUTION_TIMING
+// One stream per driver process. Measure intervals between displayed
+// pictures. An interval may include hidden pictures and packet reads.
+static struct {
+    int width, height;
+    uint64_t previous, first_ns, changes, change_ns, steady_ns;
+} timing;
+
+static void record_picture(int w, int h) {
+    uint64_t now = now_ns(CLOCK_MONOTONIC);
+    uint64_t interval = now - timing.previous;
+    if (!timing.width) {
+        timing.first_ns = interval;
+    } else if (w != timing.width || h != timing.height) {
+        timing.changes++;
+        timing.change_ns += interval;
+    } else {
+        timing.steady_ns += interval;
+    }
+    timing.width = w;
+    timing.height = h;
+    timing.previous = now;
+}
+#endif
+
 // 1: produced a picture, 0: needs input (or done at EOF), -1: error.
 static int receive(Dav1dContext *ctx, int raw, uint64_t *frames) {
     Dav1dPicture pic = {0};
@@ -75,6 +100,9 @@ static int receive(Dav1dContext *ctx, int raw, uint64_t *frames) {
         return -1;
     }
     int failed = raw && write_picture(&pic);
+#ifdef RESOLUTION_TIMING
+    if (!raw) record_picture(pic.p.w, pic.p.h);
+#endif
     dav1d_picture_unref(&pic);
     if (failed) return -1;
     (*frames)++;
@@ -155,6 +183,9 @@ int main(int argc, char **argv) {
     }
     uint64_t frames = 0, cpu_start = now_ns(CLOCK_PROCESS_CPUTIME_ID);
     uint64_t start = now_ns(CLOCK_MONOTONIC);
+#ifdef RESOLUTION_TIMING
+    timing.previous = start;
+#endif
     Dav1dContext *ctx = NULL;
     int result = dav1d_open(&ctx, &settings);
     if (result == 0) {
@@ -170,7 +201,15 @@ int main(int argc, char **argv) {
         return 1;
     }
     fprintf(stderr, "{\"version\":\"%s\",\"frame_delay\":%d,\"frames\":%" PRIu64
-                    ",\"wall_ns\":%" PRIu64 ",\"cpu_ns\":%" PRIu64 ",\"peak_kib\":%zu}\n",
+                    ",\"wall_ns\":%" PRIu64 ",\"cpu_ns\":%" PRIu64 ",\"peak_kib\":%zu",
             dav1d_version(), delay, frames, elapsed, cpu, peak);
+#ifdef RESOLUTION_TIMING
+    if (argc == 4) {
+        fprintf(stderr, ",\"first_ns\":%" PRIu64 ",\"resolution_changes\":%" PRIu64
+                        ",\"change_ns\":%" PRIu64 ",\"steady_ns\":%" PRIu64,
+                timing.first_ns, timing.changes, timing.change_ns, timing.steady_ns);
+    }
+#endif
+    fputs("}\n", stderr);
     return 0;
 }

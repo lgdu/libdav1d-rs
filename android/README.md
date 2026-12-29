@@ -39,8 +39,23 @@ python3 android/compare.py input.ivf --runs 10 > android-result.json
 
 脚本在设备的 `/data/local/tmp` 下新建临时目录，只推送两个程序、两个共享库和指定的 IVF。先在设备上核对画面数量与可见 YUV 的 SHA-256，再交替运行两个程序，最后清理此次上传的文件。计时不含 USB 传输、输出和散列。JSON 里的 `wall_ns` 是实际耗时，`cpu_ns` 是进程 CPU 时间，`peak_kib` 是峰值 RSS。降幅 `reduction_pct` 为正表示 Rust 用得更少。汇总 `passed` 只考虑实际耗时和峰值 RSS。
 
-预编译包附带三个用 FFmpeg 生成的测试片源。可用下面的命令在解压目录测试 1080p 样本。此包内的两个解码器均为普通 release 构建。
+预编译包附带三个固定尺寸片源和一个 12 帧的动态分辨率回归样本。可用下面的命令在解压目录测试 1080p 样本。此包内的两个解码器均为普通 release 构建。
 
 ```sh
 python3 compare.py samples/1920x1080-yuv420p.ivf --bin arm64-v8a --runs 10 > result.json
 ```
+
+## 单独判断单线程速度
+
+在同一台设备上用相同的 CPU 设置和同一套二进制文件，每个视频保存一份报告。例如，在解压后的测试包根目录执行以下命令。也可以把自己的动态分辨率视频加入列表。短小的 `resized.ivf` 适合验证解码，计时建议使用更长的片源。
+
+```sh
+for file in samples/640x360-yuv420p.ivf samples/1280x720-yuv420p10le.ivf samples/1920x1080-yuv420p.ivf
+do
+  python3 compare.py "$file" --bin arm64-v8a --runs 20 > "$file.json" || exit 1
+done
+python3 bench/speed.py --android samples/640x360-yuv420p.ivf.json \
+  samples/1280x720-yuv420p10le.ivf.json samples/1920x1080-yuv420p.ivf.json --enforce
+```
+
+在源码仓库使用 `android/compare.py` 和 `--bin target/android/arm64-v8a`。脚本检查报告中的设备型号、绑定核心、解码设置、驱动和库的 SHA-256，拒绝重复的视频。型号相同的设备无法靠型号字段区分，请始终使用同一台设备。至少完成两轮才能计算区间。汇总时只看每段视频解码时间中位数的总和。降幅的 95% 区间下界大于零时，`faster_on_suite` 为真，`--enforce` 通过。原始报告的 `passed` 保留耗时和内存的双目标判断。

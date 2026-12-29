@@ -15,6 +15,14 @@ FILES = [*PROGRAMS.values(), "libdav1d.so", "librav1d.so"]
 METRICS = ("wall_ns", "cpu_ns", "peak_kib")
 
 
+def sha256(path):
+    digest = hashlib.sha256()
+    with path.open("rb") as f:
+        for block in iter(lambda: f.read(1 << 20), b""):
+            digest.update(block)
+    return digest.hexdigest()
+
+
 def shell(command):
     # shell v2 keeps the driver's JSON on stderr separate from sha256sum.
     result = subprocess.run(["adb", "shell", "-T", command], text=True, capture_output=True)
@@ -75,6 +83,8 @@ def main():
     for f in [args.input, *binaries]:
         if not f.is_file():
             parser.error(f"missing file: {f}")
+    inputs = {"input_sha256": sha256(args.input),
+              "binary_sha256": {f.name: sha256(f) for f in binaries}}
     model = shell("getprop ro.product.model")[0]
     directory = shell("mktemp -d /data/local/tmp/rav1d.XXXXXXXX")[0]
     if not re.fullmatch(r"/data/local/tmp/rav1d\.[a-zA-Z0-9]{8}", directory):
@@ -85,12 +95,8 @@ def main():
                        check=True, stdout=sys.stderr)
         shell(f"cd {directory} && chmod 700 decode-ivf decode-aosp")
         result = measure(directory, args.cpu, args.runs)
-        digest = hashlib.sha256()
-        with args.input.open("rb") as f:
-            for block in iter(lambda: f.read(1 << 20), b""):
-                digest.update(block)
         print(json.dumps({"device": model, "file": args.input.name,
-                          "input_sha256": digest.hexdigest(), **result}, indent=2))
+                          **inputs, **result}, indent=2))
     finally:
         shell(f"cd {directory} && rm -f {' '.join(FILES)} input.ivf && cd .. && rmdir {directory}")
 
