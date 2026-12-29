@@ -1,5 +1,9 @@
 # SPDX-License-Identifier: BSD-2-Clause
 """Run from the repo root with python3 bench/test_speed.py."""
+import json
+from pathlib import Path
+import subprocess
+import sys
 import unittest
 
 from speed import android_suite, pool, summarize
@@ -20,6 +24,47 @@ def report(*samples):
 
 
 class SpeedTest(unittest.TestCase):
+    def cli(self, times, *args, status=0):
+        data = report(sample("a", [100] * len(times), times))
+        command = [sys.executable, "-B", str(Path(__file__).with_name("speed.py")), "-", *args]
+        proc = subprocess.run(command, input=json.dumps(data), capture_output=True, text=True)
+        self.assertEqual(proc.returncode, status, proc.stderr)
+        if status == 2:
+            self.assertIn("--min-reduction-pct", proc.stderr)
+            return
+        return json.loads(proc.stdout)
+
+    def test_default_enforce_is_unchanged(self):
+        result = self.cli([90, 90], "--enforce")
+        self.assertEqual(result, self.cli([90, 90]))
+        self.assertTrue(result["faster_on_suite"])
+        for key in ("min_reduction_pct", "point_estimate_above_target", "lower_bound_above_target"):
+            self.assertNotIn(key, result)
+        self.assertFalse(self.cli([100, 100], "--enforce", status=1)["faster_on_suite"])
+
+    def test_enforce_uses_lower_bound_not_point_estimate(self):
+        times = [75, 75, 90]
+        args = ("--min-reduction-pct", "15")
+        result = self.cli(times, *args)
+        self.assertTrue(result["faster_on_suite"])
+        self.assertEqual(result["min_reduction_pct"], 15)
+        self.assertTrue(result["point_estimate_above_target"])
+        self.assertFalse(result["lower_bound_above_target"])
+        self.assertEqual(result, self.cli(times, *args, "--enforce", status=1))
+
+    def test_target_is_strict_and_accepts_range_endpoints(self):
+        for threshold, status in [("0", 0), ("14.99", 0), ("15", 1), ("100", 1)]:
+            with self.subTest(threshold=threshold):
+                result = self.cli([85, 85], "--min-reduction-pct", threshold,
+                                  "--enforce", status=status)
+                self.assertEqual(result["point_estimate_above_target"], status == 0)
+                self.assertEqual(result["lower_bound_above_target"], status == 0)
+
+    def test_invalid_targets_are_cli_errors(self):
+        for target in ("abc", "nan", "inf", "-inf", "-0.1", "100.01"):
+            with self.subTest(target=target):
+                self.cli([85, 85], "--min-reduction-pct=" + target, status=2)
+
     def test_android_combines_distinct_inputs_only_on_matching_builds(self):
         def trial(name, ref, rust):
             data = sample(name, ref, rust)

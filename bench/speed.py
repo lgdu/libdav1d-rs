@@ -8,11 +8,18 @@ import random
 from statistics import median
 
 
-def reduction(pairs):
+def estimate(pairs, target=None):
     # Same workload as the report: sum the per-file medians on each side.
     reference = sum(median(a) for a, _ in pairs)
     candidate = sum(median(b) for _, b in pairs)
-    return 100 * (1 - candidate / reference)
+    # Preserve the original reporting formula. For a strict threshold, subtract
+    # before division so e.g. 85 / 100 does not spuriously beat a 15% target.
+    above = target is not None and 100 * (reference - candidate) / reference > target
+    return 100 * (1 - candidate / reference), above
+
+
+def reduction(pairs):
+    return estimate(pairs)[0]
 
 
 def resample(a, b, rng):
@@ -69,7 +76,7 @@ def android_suite(reports):
     return {"settings": {"ref": settings, "rust": settings}, "samples": samples}
 
 
-def summarize(report, reference, candidate, iterations=5000):
+def summarize(report, reference, candidate, iterations=5000, *, min_reduction_pct=None):
     pairs = []
     results = []
     for name in (reference, candidate):
@@ -93,14 +100,21 @@ def summarize(report, reference, candidate, iterations=5000):
     if not pairs:
         raise ValueError("no samples")
     rng = random.Random(1)
-    estimates = sorted(reduction([resample(a, b, rng) for a, b in pairs])
+    estimates = sorted(estimate([resample(a, b, rng) for a, b in pairs], min_reduction_pct)
                        for _ in range(iterations))
-    lo, hi = estimates[iterations // 40], estimates[-1 - iterations // 40]
-    return {"reference": reference, "candidate": candidate, "files": results,
-            "reference_ms": sum(median(a) for a, _ in pairs) / 1e6,
-            "candidate_ms": sum(median(b) for _, b in pairs) / 1e6,
-            "reduction_pct": reduction(pairs), "bootstrap_95_pct": [lo, hi],
-            "faster_on_suite": lo > 0}
+    lo, lower_above = estimates[iterations // 40]
+    hi = estimates[-1 - iterations // 40][0]
+    point, point_above = estimate(pairs, min_reduction_pct)
+    result = {"reference": reference, "candidate": candidate, "files": results,
+              "reference_ms": sum(median(a) for a, _ in pairs) / 1e6,
+              "candidate_ms": sum(median(b) for _, b in pairs) / 1e6,
+              "reduction_pct": point, "bootstrap_95_pct": [lo, hi],
+              "faster_on_suite": lo > 0}
+    if min_reduction_pct is not None:
+        result.update(min_reduction_pct=min_reduction_pct,
+                      point_estimate_above_target=point_above,
+                      lower_bound_above_target=lower_above)
+    return result
 
 
 if __name__ == "__main__":
@@ -112,8 +126,13 @@ if __name__ == "__main__":
                    help="pool paired rounds with matching settings, binaries and inputs")
     p.add_argument("--reference", default="ref")
     p.add_argument("--candidate", default="rust")
-    p.add_argument("--enforce", action="store_true", help="require a positive lower bound")
+    p.add_argument("--min-reduction-pct", type=float, metavar="N",
+                   help="report whether the estimate and paired 95%% lower bound exceed N%% (0-100)")
+    p.add_argument("--enforce", action="store_true",
+                   help="require the paired 95%% lower bound to exceed --min-reduction-pct (default 0)")
     args = p.parse_args()
+    if args.min_reduction_pct is not None and not 0 <= args.min_reduction_pct <= 100:
+        p.error("--min-reduction-pct must be a finite number from 0 to 100")
     if args.android:
         if args.append or (args.reference, args.candidate) != ("ref", "rust"):
             p.error("--android compares AOSP and Rust with one report per video")
@@ -124,7 +143,8 @@ if __name__ == "__main__":
         report = json.load(args.report[0])
     if args.append:
         report = pool([report, *map(json.load, args.append)], args.reference, args.candidate)
-    result = summarize(report, args.reference, args.candidate)
+    result = summarize(report, args.reference, args.candidate,
+                       min_reduction_pct=args.min_reduction_pct)
     print(json.dumps(result, indent=2))
-    if args.enforce and not result["faster_on_suite"]:
+    if args.enforce and not result.get("lower_bound_above_target", result["faster_on_suite"]):
         raise SystemExit(1)
