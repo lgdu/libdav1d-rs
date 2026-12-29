@@ -1122,11 +1122,11 @@ fn inter_context_writes_only_the_selected_edge() {
     }
 }
 
-fn decode_b(
+fn decode_b<P: BlockPass>(
     c: &Rav1dContext,
     t: &mut Rav1dTaskContext,
     f: &Rav1dFrameData,
-    pass: &mut FrameThreadPassState,
+    pass: &mut P,
     bl: BlockLevel,
     bs: BlockSize,
     bp: BlockPartition,
@@ -1168,7 +1168,7 @@ fn decode_b(
         && (bh4 > ss_ver || t.b.y & 1 != 0);
     let frame_type = f.frame_hdr.as_ref().unwrap().frame_type;
 
-    let FrameThreadPassState::First(ts_c, blocks) = pass else {
+    let Some((ts_c, blocks)) = pass.entropy() else {
         let b = pass.read_block()?;
         match &b.ii {
             Av1BlockIntraInter::Intra(intra) => {
@@ -1299,7 +1299,6 @@ fn decode_b(
         return Ok(());
     };
 
-    let ts_c = &mut **ts_c;
     let mut local_block;
     let b = if let Some(blocks) = blocks {
         blocks.push(Av1Block::default());
@@ -1802,8 +1801,8 @@ fn decode_b(
 
         if pal_sz[0] != 0 {
             let scratch = t.scratch.inter_intra_mut();
-            let pal_idx = if t.frame_thread.pass != 0 {
-                let p = t.frame_thread.pass & 1;
+            let pal_idx = if P::STAGE != Immediate::STAGE {
+                let p = P::STAGE & 1;
                 let frame_thread = &ts.frame_thread[p as usize];
                 let len = (bw4 * bh4 * 8) as u32;
                 let pal_idx = frame_thread.pal_idx.get_update(|i| i + len);
@@ -1834,8 +1833,8 @@ fn decode_b(
 
         if has_chroma && pal_sz[1] != 0 {
             let scratch = t.scratch.inter_intra_mut();
-            let mut pal_idx = if t.frame_thread.pass != 0 {
-                let p = t.frame_thread.pass & 1;
+            let mut pal_idx = if P::STAGE != Immediate::STAGE {
+                let p = P::STAGE & 1;
                 let frame_thread = &ts.frame_thread[p as usize];
                 let len = (cbw4 * cbh4 * 8) as u32;
                 let pal_idx = frame_thread.pal_idx.get_update(|i| i + len);
@@ -1906,7 +1905,7 @@ fn decode_b(
         b.ii = Av1BlockIntraInter::Intra(intra.clone()); // cheap 9-byte clone
 
         // reconstruction
-        if t.frame_thread.pass == 1 {
+        if P::STAGE == Record::STAGE {
             (bd_fn.read_coef_blocks)(f, t, ts_c, bs, b);
         } else {
             (bd_fn.recon_b_intra)(f, t, Some(ts_c), bs, intra_edge_flags, b, &intra);
@@ -2124,7 +2123,7 @@ fn decode_b(
             tx_split1,
         } = read_vartx_tree(t, f, ts_c, b, bs, bx4, by4);
 
-        let filter2d = if t.frame_thread.pass == 1 {
+        let filter2d = if P::STAGE == Record::STAGE {
             Filter2d::Bilinear
         } else {
             Default::default()
@@ -2151,7 +2150,7 @@ fn decode_b(
         b.ii = Av1BlockIntraInter::Inter(inter.clone()); // Cheap 24-byte clone
 
         // reconstruction
-        if t.frame_thread.pass == 1 {
+        if P::STAGE == Record::STAGE {
             (bd_fn.read_coef_blocks)(f, t, ts_c, bs, b);
         } else {
             (bd_fn.recon_b_inter)(f, t, Some(ts_c), bs, b, &inter)?;
@@ -2909,7 +2908,7 @@ fn decode_b(
                             mv1d0.x,
                         );
                     }
-                    if t.frame_thread.pass != 0 {
+                    if P::STAGE != Immediate::STAGE {
                         matrix = Some(if t.warpmv.r#type == Rav1dWarpedMotionType::Affine {
                             [
                                 t.warpmv.matrix[2] - 0x10000,
@@ -3038,7 +3037,7 @@ fn decode_b(
         b.ii = Av1BlockIntraInter::Inter(inter.clone());
 
         // reconstruction
-        if t.frame_thread.pass == 1 {
+        if P::STAGE == Record::STAGE {
             (bd_fn.read_coef_blocks)(f, t, ts_c, bs, b);
         } else {
             (bd_fn.recon_b_inter)(f, t, Some(ts_c), bs, b, &inter)?;
@@ -3156,7 +3155,7 @@ fn decode_b(
 
     match &b.ii {
         Av1BlockIntraInter::Inter(inter)
-            if t.frame_thread.pass == 1 && frame_hdr.frame_type.is_inter_or_switch() =>
+            if P::STAGE == Record::STAGE && frame_hdr.frame_type.is_inter_or_switch() =>
         {
             let sby = t.b.y - ts.tiling.row_start >> f.sb_shift;
             let mut lowest_px = f.lowest_pixel_mem.index_mut(ts.lowest_pixel + sby as usize);
@@ -3396,42 +3395,72 @@ fn decode_b(
     Ok(())
 }
 
-enum FrameThreadPassState<'a> {
-    /// With a single frame context, reconstruct immediately and do not record.
-    First(&'a mut Rav1dTileStateContext, Option<&'a mut Vec<Av1Block>>),
-    Second(&'a [Av1Block]),
+type BlockEntropy<'a> = (&'a mut Rav1dTileStateContext, Option<&'a mut Vec<Av1Block>>);
+
+// Select a concrete pass when entering the superblock tree. In a
+// single-pass build of decode_b and decode_sb, the compiler can discard
+// frame-thread dependency tracking, recording and replay altogether.
+trait BlockPass {
+    const STAGE: c_int;
+    fn entropy(&mut self) -> Option<BlockEntropy<'_>>;
+
+    fn peek_block(&self) -> Result<&Av1Block, ()> {
+        Err(())
+    }
+
+    fn read_block(&mut self) -> Result<&Av1Block, ()> {
+        Err(())
+    }
 }
 
-impl<'a> FrameThreadPassState<'a> {
+struct Immediate<'a>(&'a mut Rav1dTileStateContext);
+struct Record<'a>(&'a mut Rav1dTileStateContext, &'a mut Vec<Av1Block>);
+struct Replay<'a>(&'a [Av1Block]);
+
+impl BlockPass for Immediate<'_> {
+    const STAGE: c_int = 0;
+    fn entropy(&mut self) -> Option<BlockEntropy<'_>> {
+        Some((self.0, None))
+    }
+}
+
+impl BlockPass for Record<'_> {
+    const STAGE: c_int = 1;
+    fn entropy(&mut self) -> Option<BlockEntropy<'_>> {
+        Some((self.0, Some(self.1)))
+    }
+}
+
+impl BlockPass for Replay<'_> {
+    const STAGE: c_int = 2;
+    fn entropy(&mut self) -> Option<BlockEntropy<'_>> {
+        None
+    }
+
     /// A split shares its origin with its first descendant. Looking ahead
     /// at the next leaf gives us its level and partition without a 4x4 grid.
-    fn peek_block(&self) -> Result<&'a Av1Block, ()> {
-        let Self::Second(blocks) = self else {
-            unreachable!()
-        };
-        blocks.first().ok_or(())
+    fn peek_block(&self) -> Result<&Av1Block, ()> {
+        self.0.first().ok_or(())
     }
 
     /// Advance only when decode_b visits a leaf, never when descending.
-    fn read_block(&mut self) -> Result<&'a Av1Block, ()> {
-        let Self::Second(blocks) = self else {
-            unreachable!()
-        };
-        let (block, rest) = blocks.split_first().ok_or(())?;
-        *blocks = rest;
+    fn read_block(&mut self) -> Result<&Av1Block, ()> {
+        let (block, rest) = self.0.split_first().ok_or(())?;
+        self.0 = rest;
         Ok(block)
     }
 }
 
-fn decode_sb(
+fn decode_sb<P: BlockPass>(
     c: &Rav1dContext,
     t: &mut Rav1dTaskContext,
     f: &Rav1dFrameData,
-    pass: &mut FrameThreadPassState,
+    pass: &mut P,
     bl: BlockLevel,
     edge_index: EdgeIndex,
 ) -> Result<(), ()> {
     let ts = &f.ts[t.ts];
+    debug_assert_eq!(t.frame_thread.pass, P::STAGE);
     let hsz = 16 >> bl as u8;
     let have_h_split = f.bw > t.b.x + hsz;
     let have_v_split = f.bh > t.b.y + hsz;
@@ -3459,8 +3488,8 @@ fn decode_sb(
     let bp;
     let mut bx8 = 0;
     let mut by8 = 0;
-    let ctx = match pass {
-        FrameThreadPassState::First(ts_c, _) => {
+    let ctx = match pass.entropy() {
+        Some((ts_c, _)) => {
             #[expect(clippy::overly_complex_bool_expr, reason = "used for debugging")]
             if false && bl == BlockLevel::Bl64x64 {
                 println!(
@@ -3470,12 +3499,9 @@ fn decode_sb(
             }
             bx8 = (t.b.x & 31) >> 1;
             by8 = (t.b.y & 31) >> 1;
-            Some((
-                get_partition_ctx(&f.a[t.a], &t.l, bl, by8, bx8),
-                &mut **ts_c,
-            ))
+            Some((get_partition_ctx(&f.a[t.a], &t.l, bl, by8, bx8), ts_c))
         }
-        FrameThreadPassState::Second(_) => None,
+        None => None,
     };
 
     if have_h_split && have_v_split {
@@ -3559,14 +3585,14 @@ fn decode_sb(
                         decode_b(c, t, f, pass, bl, BlockSize::Bs4x4, bp, tip.split[2])?;
                         t.b.x -= 1;
                         t.b.y -= 1;
-                        if cfg!(target_arch = "x86_64") && t.frame_thread.pass != 0 {
+                        if cfg!(target_arch = "x86_64") && P::STAGE != Immediate::STAGE {
                             // In 8-bit mode with 2-pass decoding the coefficient buffer
                             // can end up misaligned due to skips here.
                             // Work around the issue by explicitly realigning the buffer.
                             //
                             // In 8-bit mode coef is 2 bytes wide, so we align to 32
                             // elements to get 64 byte alignment.
-                            let p = (t.frame_thread.pass & 1) as usize;
+                            let p = (P::STAGE & 1) as usize;
                             ts.frame_thread[p].cf.update(|cf| (cf + 31) & !31);
                         }
                     }
@@ -3762,9 +3788,7 @@ fn decode_sb(
         }
     }
 
-    if matches!(pass, FrameThreadPassState::First(..))
-        && (bp != BlockPartition::Split || bl == BlockLevel::Bl8x8)
-    {
+    if P::STAGE != Replay::STAGE && (bp != BlockPartition::Split || bl == BlockLevel::Bl8x8) {
         CaseSet::<16, false>::many(
             [(&f.a[t.a], 0), (&t.l, 1)],
             [hsz as usize; 2],
@@ -4139,7 +4163,7 @@ pub(crate) fn rav1d_decode_tile_sbrow(
             0
         };
         t.a = (off_2pass + col_sb128_start + tile_row * f.sb128w) as usize;
-        let mut pass = FrameThreadPassState::Second(blocks.as_deref().unwrap());
+        let mut pass = Replay(blocks.as_deref().unwrap());
         for bx in (ts.tiling.col_start..ts.tiling.col_end).step_by(sb_step as usize) {
             t.b.x = bx;
             if c.flush.load(Ordering::Acquire) {
@@ -4150,7 +4174,7 @@ pub(crate) fn rav1d_decode_tile_sbrow(
                 t.a += 1;
             }
         }
-        if !matches!(pass, FrameThreadPassState::Second([])) {
+        if !pass.0.is_empty() {
             return Err(());
         }
         (f.bd_fn().backup_ipred_edge)(f, t);
@@ -4262,14 +4286,18 @@ pub(crate) fn rav1d_decode_tile_sbrow(
                 read_restoration_info(ts_c, &mut lr, p, frame_type, debug_block_info!(f, t.b));
             }
         }
-        decode_sb(
-            c,
-            t,
-            f,
-            &mut FrameThreadPassState::First(ts_c, blocks.as_deref_mut()),
-            root_bl,
-            EdgeIndex::root(),
-        )?;
+        if let Some(blocks) = blocks.as_deref_mut() {
+            decode_sb(
+                c,
+                t,
+                f,
+                &mut Record(ts_c, blocks),
+                root_bl,
+                EdgeIndex::root(),
+            )?;
+        } else {
+            decode_sb(c, t, f, &mut Immediate(ts_c), root_bl, EdgeIndex::root())?;
+        }
         if t.b.x & 16 != 0 || f.seq_hdr().sb128 != 0 {
             t.a += 1;
             t.lf_mask = t.lf_mask.map(|i| i + 1);
