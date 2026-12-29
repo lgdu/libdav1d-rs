@@ -46,8 +46,8 @@ use crate::include::dav1d::picture::Rav1dPicture;
 pub use crate::include::dav1d::picture::RAV1D_PICTURE_ALIGNMENT as PICTURE_ALIGNMENT;
 use crate::internal::Rav1dContext;
 use crate::{
-    rav1d_close, rav1d_flush, rav1d_get_frame_delay, rav1d_get_picture, rav1d_open,
-    rav1d_send_data, CRef, Rav1dData, Rav1dSettings,
+    rav1d_close, rav1d_flush, rav1d_get_picture, rav1d_open, rav1d_send_data, CRef, Rav1dData,
+    Rav1dSettings,
 };
 
 /// Settings for creating a new [`Decoder`] instance.
@@ -63,6 +63,14 @@ impl Settings {
     /// Creates a new [`Settings`] instance with default settings.
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Decode on the calling thread, with one frame context and no worker threads.
+    pub fn single_threaded() -> Self {
+        let mut settings = Self::new();
+        settings.set_n_threads(1);
+        settings.set_max_frame_delay(1);
+        settings
     }
 
     pub fn set_n_threads(&mut self, n_threads: u32) {
@@ -150,8 +158,6 @@ impl Settings {
 pub struct Decoder {
     ctx: Arc<Rav1dContext>,
     pending_data: Option<Rav1dData>,
-    n_threads: InRange<u16, 0, 256>,
-    max_frame_delay: InRange<u16, 0, 256>,
 }
 
 impl Decoder {
@@ -160,8 +166,6 @@ impl Decoder {
         rav1d_open(&settings.inner).map(|ctx| Decoder {
             ctx,
             pending_data: None,
-            n_threads: settings.inner.n_threads,
-            max_frame_delay: settings.inner.max_frame_delay,
         })
     }
 
@@ -170,13 +174,76 @@ impl Decoder {
         Self::with_settings(&Settings::default())
     }
 
-    /// Flush the decoder.
-    ///
-    /// This flushes all delayed frames in the decoder and clears the internal decoder state.
-    ///
-    /// All currently pending frames are available afterwards via [`Decoder::get_picture`].
+    /// Discard queued input and delayed pictures, for example before seeking.
+    /// To retrieve delayed pictures at end of stream, call [`Self::finish`] instead.
     pub fn flush(&mut self) {
+        self.pending_data = None;
         rav1d_flush(&self.ctx);
+    }
+
+    /// Submit an AV1 packet without copying it and deliver pictures in display order.
+    ///
+    /// This handles [`Rav1dError::TryAgain`] internally. There may be zero, one or
+    /// multiple pictures per call. They can belong to earlier packets. Call
+    /// [`Self::finish`] once at end of input to retrieve delayed pictures.
+    ///
+    /// The callback takes ownership of each picture and can return a decoder
+    /// error or any error type implementing `From<Rav1dError>`. On error, call
+    /// [`Self::flush`] before restarting at a key frame. If mixing this with
+    /// [`Self::send_data`], first finish submitting any pending data.
+    pub fn decode_packet<E: From<Rav1dError>>(
+        &mut self,
+        buf: Box<[u8]>,
+        timestamp: Option<i64>,
+        mut output: impl FnMut(Picture) -> Result<(), E>,
+    ) -> Result<(), E> {
+        if self.pending_data.is_some() {
+            return Err(Rav1dError::TryAgain.into());
+        }
+        let sent = self.send_data(buf, None, timestamp, None);
+        self.receive_packet(sent, &mut output)
+    }
+
+    /// Deliver all remaining pictures, including delayed frames, at end of input.
+    pub fn finish<E: From<Rav1dError>>(
+        &mut self,
+        mut output: impl FnMut(Picture) -> Result<(), E>,
+    ) -> Result<(), E> {
+        // The first get_picture after a send enables draining. It can still
+        // report TryAgain while frame workers have delayed pictures.
+        let sent = self.send_pending_data();
+        self.receive_packet(sent, &mut output)?;
+        while self.receive_one(&mut output)? {}
+        Ok(())
+    }
+
+    fn receive_packet<E: From<Rav1dError>>(
+        &mut self,
+        mut sent: Result<(), Rav1dError>,
+        output: &mut impl FnMut(Picture) -> Result<(), E>,
+    ) -> Result<(), E> {
+        while sent == Err(Rav1dError::TryAgain) {
+            self.receive_one(output)?;
+            sent = self.send_pending_data();
+        }
+        sent?;
+        // Poll only once per accepted packet to preserve frame parallelism.
+        self.receive_one(output)?;
+        Ok(())
+    }
+
+    fn receive_one<E: From<Rav1dError>>(
+        &mut self,
+        output: &mut impl FnMut(Picture) -> Result<(), E>,
+    ) -> Result<bool, E> {
+        match self.get_picture() {
+            Ok(picture) => {
+                output(picture)?;
+                Ok(true)
+            }
+            Err(Rav1dError::TryAgain) => Ok(false),
+            Err(err) => Err(err.into()),
+        }
     }
 
     /// Send new AV1 data to the decoder.
@@ -200,6 +267,9 @@ impl Decoder {
             "Have pending data that needs to be handled first"
         );
 
+        if buf.is_empty() {
+            return Err(Rav1dError::InvalidArgument);
+        }
         let mut data = Rav1dData::wrap(CRef::Box(buf))?;
         if let Some(offset) = offset {
             data.m.offset = offset;
@@ -253,21 +323,12 @@ impl Decoder {
         let mut pic = Rav1dPicture::default();
         rav1d_get_picture(&self.ctx, &mut pic)?;
 
-        Ok(Picture {
-            inner: Arc::new(pic),
-        })
+        Ok(Picture { inner: pic })
     }
 
-    /// Get the decoder delay.
+    /// Number of parallel frame contexts allocated when the decoder was opened.
     pub fn get_frame_delay(&self) -> u32 {
-        // The only fields this actually needs from `Rav1dSettings`
-        // are n_threads and max_frame_delay so we just pass these in directly
-
-        rav1d_get_frame_delay(&Rav1dSettings {
-            n_threads: self.n_threads,
-            max_frame_delay: self.max_frame_delay,
-            ..Default::default()
-        }) as u32
+        self.ctx.fc.len() as u32
     }
 }
 
@@ -279,10 +340,12 @@ impl Drop for Decoder {
 
 static_assertions::assert_impl_all!(Decoder: Send, Sync);
 
-/// A decoded frame.
+/// A decoded frame. Its reference-counted plane storage can outlive the decoder.
 #[derive(Clone)]
 pub struct Picture {
-    inner: Arc<Rav1dPicture>,
+    // Rav1dPicture already shares the image and metadata. Avoid allocating a
+    // second reference counter on every call to get_picture.
+    inner: Rav1dPicture,
 }
 
 /// Frame component.
@@ -335,7 +398,7 @@ impl BitsPerComponent {
 }
 
 impl Picture {
-    /// Stride in pixels of the `component` for the decoded frame.
+    /// Stride in bytes between consecutive rows of the component.
     pub fn stride(&self, component: PlanarImageComponent) -> u32 {
         let s = match component {
             PlanarImageComponent::Y => 0,
@@ -344,7 +407,7 @@ impl Picture {
         self.inner.stride[s].try_into().unwrap()
     }
 
-    /// Plane data of the `component` for the decoded frame.
+    /// Entire plane, including alignment padding. For visible data, use [`Self::plane_rows`].
     pub fn plane<'a>(&'a self, component: PlanarImageComponent) -> &'a [u8] {
         let data = &self.inner.data.as_ref().unwrap().data;
         let component = &data[component.as_index()];
@@ -356,18 +419,39 @@ impl Picture {
         unsafe { guard.get_unchecked() }
     }
 
-    /// Bit depth of the plane data.
-    ///
-    /// This returns 8 or 16 for the underlying integer type used for the plane data.
-    ///
-    /// Check [`Picture::bits_per_component`] for the number of bits that are used.
+    /// Borrow visible rows without copying, excluding right and bottom padding.
+    /// Each sample uses one byte at 8 bits, or two bytes in native byte order
+    /// at 10 or 12 bits. Monochrome pictures have no U or V rows.
+    pub fn plane_rows(
+        &self,
+        component: PlanarImageComponent,
+    ) -> impl ExactSizeIterator<Item = &[u8]> {
+        let (w, h) = (self.width() as usize, self.height() as usize);
+        let (width, height) = match (component, self.pixel_layout()) {
+            (PlanarImageComponent::Y, _) | (_, PixelLayout::I444) => (w, h),
+            (_, PixelLayout::I420) => (w.div_ceil(2), h.div_ceil(2)),
+            (_, PixelLayout::I422) => (w.div_ceil(2), h),
+            (_, PixelLayout::I400) => (0, 0),
+        };
+        let bytes = width * self.bit_depth().div_ceil(8);
+        let stride = self.stride(component) as usize;
+        let plane = if height == 0 {
+            &[]
+        } else {
+            self.plane(component)
+        };
+        (0..height).map(move |y| {
+            let start = y * stride;
+            &plane[start..start + bytes]
+        })
+    }
+
+    /// Number of significant bits per sample (8, 10 or 12).
     pub fn bit_depth(&self) -> usize {
         self.inner.p.bpc.into()
     }
 
-    /// Bits used per component of the plane data.
-    ///
-    /// Check [`Picture::bit_depth`] for the number of storage bits.
+    /// Number of significant bits per component from the sequence header.
     pub fn bits_per_component(&self) -> Option<BitsPerComponent> {
         BitsPerComponent::from_hbd(self.inner.seq_hdr.as_ref().unwrap().hbd).ok()
     }
