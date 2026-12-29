@@ -87,9 +87,44 @@ python3 bench/speed.py target/bench/single.json --candidate pgo --enforce
 
 `--reference` 和 `--candidate` 取报告中的版本名。脚本在每个片源内按轮次成对重采样 5,000 次，输出总耗时降幅的 95% 百分位区间，随机种子固定为 1。区间下界大于 0 时 `faster_on_suite` 才为真。使用 `--enforce` 时，如果没有满足这个条件则退出码为 1。区间仅反映这些片源与测量轮次的变化，主机负载持续变化、调频、片源选择和设备差异仍可能影响结论。每个片源的 `wins` 表示同轮耗时较短的次数。
 
-## 当前版本的速度对照
+对于 Android 真机，可用 `python3 bench/speed.py --android 360.json 720.json 1080.json --enforce` 汇总同一设备、同一套二进制的多份报告。生成命令见 [Android 单线程测试](../android/README.md#单独判断单线程速度)。
 
-按前文准备 AOSP 库、测试片源和上游测试集。以下命令以 Linux x86_64 和 Bash 为例。上一版 `previous`、合入单次解码专用路径之前的 `baseline` 和当前版 `rust` 都用 Cargo release 默认选项。已创建过工作树时跳过相应创建命令，并核对提交。
+## 动态分辨率与小块运动补偿
+
+[本轮结果](MC.md)比较默认 release、上版 Rust、可选的 PGO 构建与开启汇编的 AOSP。按上文准备 AOSP、FFmpeg 测试片源、上游测试集和 llvm-tools-preview。切换到本轮报告对应的仓库版本，在根目录用 Bash 运行。PGO 仅用于对照，训练使用 464 个其他视频，排除整个 `sframe` 目录和四段计时片源。训练和最终编译期间保持源码、工具链和编译选项一致。
+
+```sh
+git worktree add --detach target/before-mc 97d21e8ed78be7d1e2760b49795644e1a10ee4ed
+cargo build --release --locked --lib --manifest-path target/before-mc/Cargo.toml
+cargo build --release --locked --lib
+data=target/upstream/tests/dav1d-test-data
+bash bench/pgo.sh "$data"/8-bit/{data,vq_suite,resize,features,mv,mfmv,svc}/*.ivf \
+  "$data"/10-bit/data/*.ivf
+samples=(target/bench/640x360-yuv420p.ivf target/bench/1280x720-yuv420p10le.ivf
+         target/bench/1920x1080-yuv420p.ivf "$data"/8-bit/sframe/autostitch-480p-240p-160p-10s.ivf)
+core=$(python3 bench/pick-cpu.py --rounds 3 2>target/bench/mc-cpu.json)
+common=(--include target/aosp-src/include --ref-lib target/aosp-asm/src/libdav1d.a
+        --ref-label aosp-asm --threads 1 --delay 1 --cpu "$core")
+old=target/before-mc/target/release/librav1d.a
+python3 bench/run.py "${common[@]}" --resolution-timing --runs 12 --extra previous="$old" \
+  --json target/bench/mc-resolution.json "${samples[3]}" tests/fixtures/resized.ivf
+python3 bench/run.py "${common[@]}" --runs 12 --extra previous="$old" \
+  --extra pgo=target/pgo/release/librav1d.a \
+  --json target/bench/mc-compare.json "${samples[@]}"
+python3 bench/run.py "${common[@]}" --runs 32 \
+  --json target/bench/mc-paired.json "${samples[@]}"
+python3 bench/speed.py target/bench/mc-compare.json --reference previous
+python3 bench/speed.py target/bench/mc-compare.json --candidate pgo
+python3 bench/speed.py target/bench/mc-compare.json --append target/bench/mc-paired.json --enforce
+```
+
+`--resolution-timing` 只用于定位耗时。编译时开启此选项后，驱动每取得一个显示帧就读取一次时钟。第一段从打开解码器前开始，后续每段从上一显示帧取出时开始。按本帧与上一帧可见宽高是否相同，分别累加到 `steady_ns` 和 `change_ns`，第一段单记为 `first_ns`。间隔可包含读包、未显示帧和上一帧的释放。分辨率不变时也可能引用其他尺寸的帧。最后一帧之后的释放、排空和关闭只计入 `wall_ns`。每一项独立取中位数。带额外计时的测试与正式对照分开运行。
+
+不下载外部测试集也可以运行 `cargo test --locked --test block_rows`。其中的 [resized.ivf](../tests/fixtures/resized.ivf) 是用 libaom 3.12.1 随机调整分辨率生成的 12 帧小样本，[测试源码](../tests/block_rows.rs)记录了生成参数、各帧尺寸和 AOSP 输出校验值。
+
+## 上一轮单次解码路径对照
+
+本节对应 [上一轮报告](SPEED.md)。请在 `97d21e8` 的工作树按前文准备 AOSP 库、测试片源和上游测试集。以下命令以 Linux x86_64 和 Bash 为例。上一版 `previous`、合入单次解码专用路径之前的 `baseline` 和当前版 `rust` 都用 Cargo release 默认选项。已创建过工作树时跳过相应创建命令，并核对提交。
 
 ```sh
 git worktree add --detach target/previous fe6b92717b912b5704e49ae3403b87293cd79e57

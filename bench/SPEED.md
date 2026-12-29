@@ -2,7 +2,7 @@
 
 **四段合计仍比原版慢 1.88%。** 在 Linux x86_64 上，两版都使用单线程和手写汇编。四段视频共 570 帧，合并 40 轮后，Rust 默认 release 用时 1,953.47 毫秒，AOSP libdav1d 用时 1,917.40 毫秒。耗时降幅的 95% 区间从 −8.19% 到 +12.39%，没有证据表明本版稳定领先。
 
-[16 轮原始数据](speed-single-pass.json) · [24 轮原始数据](speed-paired.json) · [复现命令](README.md#当前版本的速度对照) · [Android 真机对照](../android/README.md)
+[16 轮原始数据](speed-single-pass.json) · [24 轮原始数据](speed-paired.json) · [复现命令](README.md#上一轮单次解码路径对照) · [Android 真机对照](../android/README.md)
 
 ## 原版和本版的直接对比
 

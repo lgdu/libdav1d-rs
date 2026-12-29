@@ -2,9 +2,11 @@
 
 面向单线程软件解码的 AV1 库。基于 [Prossimo rav1d](https://github.com/memorysafety/rav1d/tree/570ea3be127c0ab01793c4da04ec409e56333ba6) 开发，保留 Rust 解码核心、x86/ARM 汇编和 dav1d 7.0.0 C 接口，构建时无需 C 版 libdav1d。Cargo 包名和 Rust 导入名沿用 `rav1d`，便于从上游迁移。
 
-[单线程性能实测](bench/SPEED.md) · [复现步骤](bench/README.md) · [Android 构建](android/README.md) · [来源与许可](NOTICE.md)
+[单线程性能实测](bench/MC.md) · [复现步骤](bench/README.md) · [Android 构建](android/README.md) · [来源与许可](NOTICE.md)
 
-本轮在 Linux x86_64 固定单核，使用相同的 C 驱动和启用汇编的 AOSP libdav1d 对照。四段视频共 570 帧，合并 40 轮后，Rust release 各段耗时中位数合计为 1,953.47 毫秒，原版为 1,917.40 毫秒。Rust 在 720p 10 位和 1080p 8 位上分别少用 4.7% 和 10.0% 时间，四段合计多用 1.9%，尚未实现稳定领先。763 个测试码流均与原版输出一致。Android 已交叉编译，真机速度待测。本轮仅优化速度，[上一轮报告](bench/RESULTS.md)保留内存对照。
+在 Linux x86_64 上对照启用汇编的 AOSP libdav1d，**Rust 默认 release 的单线程解码耗时合计减少 6.78%**。四段视频共 570 帧，44 轮各段耗时中位数之和从 2,026.92 毫秒降至 1,889.39 毫秒，降幅的 95% 区间为 1.47% 至 13.05%。动态分辨率片源少用 8.01% 时间，单独看它仍无法确认稳定领先。360p 多用 4.01%。详细数据见[本轮报告](bench/MC.md)和[上轮报告](bench/SPEED.md)。
+
+单线程和四线程分别校验了 763 个测试码流，输出均与原版一致。Android ARM64 和 x86_64 已交叉编译，真机速度待测。当前优先优化解码速度，内存对照见[首轮报告](bench/RESULTS.md)。
 
 ## 快速开始
 
